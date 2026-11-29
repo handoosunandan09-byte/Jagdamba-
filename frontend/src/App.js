@@ -14,6 +14,7 @@ const RecordingsScreen = lazy(() => import("./components/RecordingsScreen"));
 const SosScreen = lazy(() => import("./components/SosScreen"));
 const ContactsScreen = lazy(() => import("./components/ContactsScreen"));
 const GuardianScreen = lazy(() => import("./components/GuardianScreen"));
+const AdminScreen = lazy(() => import("./components/admin/AdminScreen"));
 import { EmergencyProvider } from "./context/EmergencyContext";
 import { UserProvider, useUser } from "./context/UserContext";
 import OnboardingScreen from "./components/OnboardingScreen";
@@ -35,7 +36,9 @@ const TABS = ["home", "nearby", "alerts", "profile"];
 
 function AppShell() {
   const { profileStatus, reloadProfile } = useUser();
-  const [screen, setScreen] = useState(() => (permsDone() ? "home" : "permissions"));
+  // jgdmba.netlify.app/admin opens the admin console directly (website only)
+  const wantsAdmin = typeof window !== "undefined" && window.location.pathname.replace(/\/+$/, "") === "/admin";
+  const [screen, setScreen] = useState(() => (permsDone() ? (wantsAdmin ? "admin" : "home") : "permissions"));
   const [screenProps, setScreenProps] = useState({});
   // Holo Shield entry screen: shown once per app session (fingerprint unlock when enrolled)
   const [locked, setLocked] = useState(() => permsDone() && !sessionUnlocked());
@@ -69,6 +72,8 @@ function AppShell() {
         return null; // kept mounted below so crash detection keeps running on other screens
       case "fingerprint":
         return <FingerprintSetup onBack={() => navigate("profile")} />;
+      case "admin":
+        return <AdminScreen onBack={() => navigate("profile")} />;
       case "recordings":
         return <RecordingsScreen onBack={() => navigate("profile")} />;
       case "talk":

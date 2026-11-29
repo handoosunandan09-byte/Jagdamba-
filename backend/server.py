@@ -1108,15 +1108,20 @@ except ImportError:  # dependency missing: admin routes report "not configured"
     HAS_GOOGLE_AUTH = False
 
 ADMIN_GOOGLE_CLIENT_ID = os.environ.get('ADMIN_GOOGLE_CLIENT_ID', '').strip()
+# Super admins come from the server settings (Render), so nobody can remove the owner from inside
+# the app. Super admins see everything and manage the team; other admins live in the database.
 ADMIN_EMAILS = {e.strip().lower() for e in os.environ.get('ADMIN_EMAILS', '').split(',') if e.strip()}
-ADMIN_SECTIONS = ["users", "payments"]
+DATA_SECTIONS = ["users", "payments"]
+MAX_ADMINS = 50
+EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[a-z]{2,}$", re.I)
 
 
 def admin_configured() -> bool:
     return HAS_GOOGLE_AUTH and bool(ADMIN_GOOGLE_CLIENT_ID) and bool(ADMIN_EMAILS)
 
 
-async def require_admin(request: Request) -> dict:
+async def require_admin(request: Request, section: Optional[str] = None) -> dict:
+    """Checks the Google sign-in and the person's role. `section` is "users", "payments" or "team"."""
     if not admin_configured():
         raise HTTPException(status_code=503, detail="Admin console is not set up on the server yet")
     auth = request.headers.get('authorization') or ''
@@ -1126,12 +1131,25 @@ async def require_admin(request: Request) -> dict:
     try:
         info = await asyncio.to_thread(g_id_token.verify_oauth2_token, token, _g_request, ADMIN_GOOGLE_CLIENT_ID)
     except Exception:
+        # Slow down anyone guessing tokens
+        rate_limit(request, "admin-badtoken", per_device=(30, 600), per_ip=(30, 600))
         raise HTTPException(status_code=401, detail="Your sign-in has expired. Please sign in again.")
     email = (info.get('email') or '').lower()
-    if not info.get('email_verified') or email not in ADMIN_EMAILS:
-        logger.warning("Admin access refused for a non-allowlisted account")
+    if not info.get('email_verified'):
         raise HTTPException(status_code=403, detail="This Google account is not allowed to use the admin console")
-    return {"email": email, "name": info.get('name'), "sections": ADMIN_SECTIONS}
+
+    if email in ADMIN_EMAILS:
+        me = {"email": email, "name": info.get('name'), "role": "super_admin", "sections": DATA_SECTIONS + ["team"]}
+    else:
+        row = await db.admin_users.find_one({"email": email}, {"_id": 0})
+        if not row:
+            logger.warning("Admin access refused for a non-allowlisted account")
+            raise HTTPException(status_code=403, detail="This Google account is not allowed to use the admin console")
+        sections = [s for s in row.get("sections", []) if s in DATA_SECTIONS]
+        me = {"email": email, "name": info.get('name'), "role": "admin", "sections": sections}
+    if section and section not in me["sections"]:
+        raise HTTPException(status_code=403, detail="You don't have access to this section")
+    return me
 
 
 @api_router.get("/admin/config")
@@ -1145,6 +1163,68 @@ async def admin_me(request: Request):
     return await require_admin(request)
 
 
+# ---- Team: only super admins can add, change or remove admins ----
+class AdminIn(BaseModel):
+    email: str = Field(min_length=6, max_length=254)
+    sections: List[str] = Field(default_factory=list)
+
+
+async def _audit(actor: str, action: str, target: str, detail: Optional[dict] = None):
+    try:
+        await db.admin_audit.insert_one({"actor": actor, "action": action, "target": target,
+                                         "detail": detail or {}, "at": datetime.now(timezone.utc)})
+    except Exception as e:
+        logger.warning(f"Admin audit log failed: {e}")
+
+
+@api_router.get("/admin/team")
+async def admin_team(request: Request):
+    me = await require_admin(request, "team")
+    rows = await db.admin_users.find({}, {"_id": 0}).sort("added_at", 1).to_list(MAX_ADMINS)
+    supers = [{"email": e, "role": "super_admin", "sections": DATA_SECTIONS} for e in sorted(ADMIN_EMAILS)]
+    admins = [{"email": r["email"], "role": "admin", "sections": r.get("sections", []),
+               "added_by": r.get("added_by"), "added_at": r.get("added_at")} for r in rows]
+    return {"me": me["email"], "members": supers + admins}
+
+
+@api_router.put("/admin/team")
+async def admin_team_upsert(payload: AdminIn, request: Request):
+    me = await require_admin(request, "team")
+    email = payload.email.strip().lower()
+    if not EMAIL_RE.match(email):
+        raise HTTPException(status_code=400, detail="Please enter a valid email address")
+    if email in ADMIN_EMAILS:
+        raise HTTPException(status_code=400, detail="This person is already a super admin")
+    sections = sorted({s for s in payload.sections if s in DATA_SECTIONS})
+    if not sections:
+        raise HTTPException(status_code=400, detail="Tick at least one section: Users or Payments")
+    exists = await db.admin_users.find_one({"email": email})
+    if not exists and await db.admin_users.count_documents({}) >= MAX_ADMINS:
+        raise HTTPException(status_code=400, detail=f"You can have up to {MAX_ADMINS} admins")
+    now = datetime.now(timezone.utc)
+    await db.admin_users.update_one(
+        {"email": email},
+        {"$set": {"email": email, "sections": sections, "updated_at": now},
+         "$setOnInsert": {"added_by": me["email"], "added_at": now}},
+        upsert=True,
+    )
+    await _audit(me["email"], "update_admin" if exists else "add_admin", email, {"sections": sections})
+    return {"email": email, "role": "admin", "sections": sections}
+
+
+@api_router.delete("/admin/team/{email}")
+async def admin_team_remove(email: str, request: Request):
+    me = await require_admin(request, "team")
+    email = email.strip().lower()
+    if email in ADMIN_EMAILS:
+        raise HTTPException(status_code=400, detail="Super admins can only be changed in the server settings")
+    res = await db.admin_users.delete_one({"email": email})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="No admin with that email")
+    await _audit(me["email"], "remove_admin", email)
+    return {"removed": email}
+
+
 def _daily_series(rows: List[dict], days: int, now: datetime, value_key: str = "count") -> List[dict]:
     by_day = {r["_id"]: r.get(value_key, 0) for r in rows}
     out = []
@@ -1156,7 +1236,7 @@ def _daily_series(rows: List[dict], days: int, now: datetime, value_key: str = "
 
 @api_router.get("/admin/users-summary")
 async def admin_users_summary(request: Request):
-    await require_admin(request)
+    await require_admin(request, "users")
     now = datetime.now(timezone.utc)
     since = lambda d: now - timedelta(days=d)  # noqa: E731
     p = db.profiles
@@ -1215,7 +1295,7 @@ ACTIVE_SUB_STATES = ["active", "grace_period"]
 
 @api_router.get("/admin/payments-summary")
 async def admin_payments_summary(request: Request):
-    await require_admin(request)
+    await require_admin(request, "payments")
     now = datetime.now(timezone.utc)
     month_ago = now - timedelta(days=30)
     s, pay = db.subscriptions, db.payments
@@ -1335,6 +1415,7 @@ async def ensure_indexes():
         await db.profiles.create_index("region.state")
         await db.subscriptions.create_index("status")
         await db.payments.create_index([("at", -1)])
+        await db.admin_users.create_index("email", unique=True)
     except Exception as e:
         logger.warning(f"Index setup skipped: {e}")
 

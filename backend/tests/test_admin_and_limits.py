@@ -25,6 +25,7 @@ TOKENS = {
     "good": {"email": ADMIN, "email_verified": True, "name": "Owner"},
     "stranger": {"email": "someone@example.com", "email_verified": True},
     "unverified": {"email": ADMIN, "email_verified": False},
+    "helper": {"email": "helper@example.com", "email_verified": True},
 }
 
 
@@ -198,3 +199,49 @@ def test_region_recorded_from_area_lookup_and_counted(api, monkeypatch):
     assert {"state": "Karnataka", "users": 1, "active_30d": 1} in r["by_state"]
     assert r["by_city"][0] == {"city": "Mumbai", "state": "Maharashtra", "users": 2, "active_30d": 2}
     assert r["unknown"] == 1
+
+
+def test_super_admin_manages_team_and_access_is_per_section(api):
+    me = api.get("/api/admin/me", headers=auth("good")).json()
+    assert me["role"] == "super_admin" and set(me["sections"]) == {"users", "payments", "team"}
+
+    # A stranger isn't an admin yet
+    assert api.get("/api/admin/me", headers=auth("helper")).status_code == 403
+
+    # Validation
+    bad = api.put("/api/admin/team", json={"email": "not-an-email", "sections": ["users"]}, headers=auth("good"))
+    assert bad.status_code == 400
+    none = api.put("/api/admin/team", json={"email": "helper@example.com", "sections": []}, headers=auth("good"))
+    assert none.status_code == 400
+    sup = api.put("/api/admin/team", json={"email": ADMIN, "sections": ["users"]}, headers=auth("good"))
+    assert sup.status_code == 400
+
+    # Super admin adds a Users-only admin (emails are case-insensitive)
+    r = api.put("/api/admin/team", json={"email": "Helper@Example.com", "sections": ["users", "bogus"]}, headers=auth("good"))
+    assert r.status_code == 200 and r.json()["sections"] == ["users"]
+    h = api.get("/api/admin/me", headers=auth("helper")).json()
+    assert h["role"] == "admin" and h["sections"] == ["users"]
+    assert api.get("/api/admin/users-summary", headers=auth("helper")).status_code == 200
+    assert api.get("/api/admin/payments-summary", headers=auth("helper")).status_code == 403
+    # Admins can't see or change the team
+    assert api.get("/api/admin/team", headers=auth("helper")).status_code == 403
+    assert api.put("/api/admin/team", json={"email": "x@example.com", "sections": ["users"]}, headers=auth("helper")).status_code == 403
+    assert api.delete(f"/api/admin/team/{ADMIN}", headers=auth("helper")).status_code == 403
+
+    # Super admin grants Payments too
+    api.put("/api/admin/team", json={"email": "helper@example.com", "sections": ["users", "payments"]}, headers=auth("good"))
+    assert api.get("/api/admin/payments-summary", headers=auth("helper")).status_code == 200
+
+    team = api.get("/api/admin/team", headers=auth("good")).json()["members"]
+    assert [(m["email"], m["role"]) for m in team] == [(ADMIN, "super_admin"), ("helper@example.com", "admin")]
+
+    # The owner can't be removed from inside the app
+    assert api.delete(f"/api/admin/team/{ADMIN}", headers=auth("good")).status_code == 400
+    # Removing an admin takes effect immediately
+    assert api.delete("/api/admin/team/helper@example.com", headers=auth("good")).status_code == 200
+    assert api.get("/api/admin/me", headers=auth("helper")).status_code == 403
+    assert api.delete("/api/admin/team/helper@example.com", headers=auth("good")).status_code == 404
+
+    import anyio
+    log = anyio.run(lambda: server.db.admin_audit.find({}, {"_id": 0, "action": 1, "target": 1}).to_list(10))
+    assert [a["action"] for a in log] == ["add_admin", "update_admin", "remove_admin"]

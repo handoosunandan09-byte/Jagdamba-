@@ -45,3 +45,6 @@ export const poiStyles = {
 };
 
 export const guardianRadiusOptions = [300, 500, 1000]; // meters
+
+// Shown at the bottom of Profile (tap it 7 times to reach admin sign-in)
+export const APP_VERSION = "1.0.0";

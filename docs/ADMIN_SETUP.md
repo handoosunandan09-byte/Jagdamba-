@@ -1,7 +1,19 @@
 # Jagdamba admin console: setup guide
 
-The admin console lives inside your main website at **https://jgdmba.netlify.app/admin**. Only Google accounts
-listed in `ADMIN_EMAILS` can open it, and it is never included in the phone app. It has two sections:
+The admin console is part of the Jagdamba app itself (website and Android app). Normal users never see it.
+
+**How to open it**
+- In the app: **Profile** → tap **Jagdamba v1.0.0** at the bottom **7 times** → **Sign in with Google**.
+  After an admin signs in once on a phone or browser, an **Admin console** row appears in their Profile.
+- On the website you can also go straight to **https://jgdmba.netlify.app/admin**.
+
+**Roles**
+- **Super admin** (you): the Google email(s) in `ADMIN_EMAILS` on Render. Sees everything and manages the team.
+  Can only be changed in Render, so nobody can lock you out from inside the app.
+- **Admin**: added by a super admin in the **Team** tab, with a choice of **Users**, **Payments** or both.
+  Admins can't see or change the team. Removing an admin takes effect immediately. Every change is logged.
+
+It has these sections:
 
 - **Users:** registered users, users active today, this week and this month, new sign-ups, a 30-day chart,
   and **users by state and city** (only state and city are stored, never exact locations).
@@ -77,3 +89,31 @@ Go to **https://jgdmba.netlify.app/admin** and click **Sign in with Google**.
 | "This Google account is not allowed" | The email you signed in with isn't in `ADMIN_EMAILS` |
 | Google says "Access blocked" or "origin not allowed" | Part D step 5 must say exactly `https://jgdmba.netlify.app` |
 | "Waking up the server…" | The server is still on the free plan (Part A) |
+
+---
+
+## Admin sign-in inside the Android app (one-time)
+
+Google only lets an Android app use Google sign-in if the app's **package name** and **signing fingerprint (SHA-1)**
+are registered in the same Google Cloud project.
+
+1. Get your laptop's SHA-1. In PowerShell:
+   ```
+   & "C:\Program Files\Eclipse Adoptium\jdk-21.0.13.9-hotspot\bin\keytool.exe" -list -v -keystore "$HOME\.android\debug.keystore" -alias androiddebugkey -storepass android -keypass android
+   ```
+   Copy the value after **SHA1:** (looks like `AB:CD:12:...`). This fingerprint isn't secret.
+2. Google Cloud → **Google Auth Platform** → **Clients** → **Create client**:
+   - Application type: **Android**
+   - Package name: `com.jagdamba.safety`
+   - SHA-1 certificate fingerprint: paste it → **Create**
+   You don't copy anything from this client; the app keeps using the **Web** client ID.
+3. When the app goes on Google Play, add a second Android client with the **App signing key SHA-1** from
+   Play Console → Test and release → App integrity.
+
+## Letting other admins sign in
+
+While the Google sign-in is in **Testing**, only the **Test users** listed under Google Auth Platform → **Audience**
+can sign in at all. Either add each admin's Gmail there, or click **Publish app** on the Audience page
+(the console only asks for name and email, so Google doesn't require a review). Publishing doesn't let anyone in
+by itself: the server still only allows super admins and the admins in your Team list.
+
