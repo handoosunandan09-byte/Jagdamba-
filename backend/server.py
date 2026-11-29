@@ -938,6 +938,10 @@ async def create_sos(payload: SosCreate, request: Request):
         "nearest_police": nearest_police, "shared_at": now, "delivery": "pending", "recipients": [],
         # Live location sharing
         "track_token": track_token, "live": True, "first_name": (name.split() or ["Someone"])[0],
+        # Command centre incident fields
+        "status": "new", "priority": PRIORITY_BY_REASON.get(payload.reason or "sos", "P1"),
+        "notes": [], "timeline": [{"at": now, "by": "system", "action": "created",
+                                   "text": f"SOS raised ({payload.reason or 'sos'})"}],
         "last_location": first_point, "trail": [first_point] if first_point else [],
     })
 
@@ -987,6 +991,7 @@ async def create_sos(payload: SosCreate, request: Request):
 # private link (/t/<token>) that shows it. Sharing stops when the user cancels SOS, or after
 # TRACK_MAX_HOURS. After that the link shows no location at all.
 TRACK_MAX_HOURS = 24
+PRIORITY_BY_REASON = {"sos": "P1", "crash": "P1", "missed_checkin": "P2"}
 TRAIL_POINTS = 120
 
 
@@ -1033,7 +1038,12 @@ async def sos_location(sos_id: str, payload: LocationUpdate, request: Request):
 @api_router.post("/sos/{sos_id}/end")
 async def sos_end(sos_id: str, request: Request):
     await _own_sos(sos_id, request)
-    await db.sos_events.update_one({"id": sos_id}, {"$set": {"live": False, "ended_at": datetime.now(timezone.utc)}})
+    now = datetime.now(timezone.utc)
+    await db.sos_events.update_one({"id": sos_id}, {
+        "$set": {"live": False, "ended_at": now, "user_safe_at": now},
+        "$push": {"timeline": {"at": now, "by": "user", "action": "user_safe",
+                               "text": "User marked themselves safe; live location sharing stopped"}},
+    })
     return {"live": False}
 
 
@@ -1209,7 +1219,7 @@ ADMIN_GOOGLE_CLIENT_ID = os.environ.get('ADMIN_GOOGLE_CLIENT_ID', '').strip()
 # Super admins come from the server settings (Render), so nobody can remove the owner from inside
 # the app. Super admins see everything and manage the team; other admins live in the database.
 ADMIN_EMAILS = {e.strip().lower() for e in os.environ.get('ADMIN_EMAILS', '').split(',') if e.strip()}
-DATA_SECTIONS = ["users", "payments"]
+DATA_SECTIONS = ["users", "payments", "incidents"]
 MAX_ADMINS = 50
 EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[a-z]{2,}$", re.I)
 
@@ -1295,7 +1305,7 @@ async def admin_team_upsert(payload: AdminIn, request: Request):
         raise HTTPException(status_code=400, detail="This person is already a super admin")
     sections = sorted({s for s in payload.sections if s in DATA_SECTIONS})
     if not sections:
-        raise HTTPException(status_code=400, detail="Tick at least one section: Users or Payments")
+        raise HTTPException(status_code=400, detail="Tick at least one section: Incidents, Users or Payments")
     exists = await db.admin_users.find_one({"email": email})
     if not exists and await db.admin_users.count_documents({}) >= MAX_ADMINS:
         raise HTTPException(status_code=400, detail=f"You can have up to {MAX_ADMINS} admins")
@@ -1445,6 +1455,351 @@ async def admin_payments_summary(request: Request):
     }
 
 
+# ----------------- Command centre: incidents -----------------
+# Every SOS is an incident. Admins with the "incidents" section can see who raised it, where they
+# are and handle it: acknowledge, assign, note, escalate, set priority, resolve, close, reopen.
+# Opening an incident is logged in the audit log (who, when), because it shows personal data.
+try:
+    from zoneinfo import ZoneInfo
+    IST = ZoneInfo("Asia/Kolkata")
+except Exception:  # pragma: no cover
+    IST = timezone(timedelta(hours=5, minutes=30))
+
+INCIDENT_STATUSES = ["new", "acknowledged", "assigned", "escalated", "resolved", "closed"]
+OPEN_STATUSES = {"new", "acknowledged", "assigned", "escalated"}
+PRIORITIES = ["P0", "P1", "P2", "P3", "P4"]
+REASON_LABEL = {"sos": "SOS button", "crash": "Crash / fall detected", "missed_checkin": "Missed safety check-in"}
+UNACK_ALERT_S = 120  # unacknowledged longer than this = critical alert
+_view_logged: Dict[Any, float] = {}
+VIEW_LOG_EVERY_S = 600
+
+
+def _today_start_utc() -> datetime:
+    now_ist = datetime.now(IST)
+    return now_ist.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+
+
+def _inc_status(ev: dict) -> str:
+    st = ev.get("status")
+    if st in INCIDENT_STATUSES:
+        return st
+    # SOS raised before the command centre existed
+    return "new" if _sharing_open(ev) else "closed"
+
+
+def _age_s(d) -> Optional[int]:
+    d = _aware(d)
+    return None if d is None else max(0, int((datetime.now(timezone.utc) - d).total_seconds()))
+
+
+def _inc_summary(ev: dict, names: Dict[str, str]) -> dict:
+    status = _inc_status(ev)
+    last = ev.get("last_location") or None
+    recips = ev.get("recipients") or []
+    return {
+        "id": ev["id"],
+        "ref": ev["id"][:8].upper(),
+        "status": status,
+        "open": status in OPEN_STATUSES,
+        "priority": ev.get("priority") or PRIORITY_BY_REASON.get(ev.get("reason") or "sos", "P1"),
+        "reason": ev.get("reason") or "sos",
+        "reason_label": REASON_LABEL.get(ev.get("reason") or "sos", "SOS"),
+        "name": names.get(ev.get("device_id")) or ev.get("first_name") or "Unknown",
+        "area": ev.get("landmark"),
+        "created_at": _iso(ev.get("shared_at")),
+        "age_s": _age_s(ev.get("shared_at")),
+        "live": _sharing_open(ev),
+        "user_safe": bool(ev.get("user_safe_at")),
+        "has_location": bool(last),
+        "location": ({"lat": last["lat"], "lng": last["lng"]} if last else None),
+        "location_age_s": _age_s(last.get("at")) if last else None,
+        "acknowledged_by": ev.get("acknowledged_by"),
+        "acknowledged_at": _iso(ev.get("acknowledged_at")),
+        "assigned_to": ev.get("assigned_to"),
+        "contacts_total": len(recips),
+        "contacts_alerted": sum(1 for r in recips if r.get("status") == "sent"),
+        "delivery": ev.get("delivery"),
+    }
+
+
+async def _names_for(device_ids) -> Dict[str, str]:
+    ids = [d for d in set(device_ids) if d]
+    if not ids:
+        return {}
+    rows = await db.profiles.find({"device_id": {"$in": ids}}, {"_id": 0, "device_id": 1, "name": 1}).to_list(len(ids))
+    return {r["device_id"]: r.get("name") for r in rows}
+
+
+async def _recent_incidents(days: int = 30, limit: int = 500) -> List[dict]:
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    return await db.sos_events.find({"shared_at": {"$gte": since}}, {"_id": 0, "trail": 0}) \
+        .sort("shared_at", -1).to_list(limit)
+
+
+def _matches_view(inc: dict, view: str) -> bool:
+    st = inc["status"]
+    if view in ("all", "history"):
+        return True
+    if view == "open":
+        return inc["open"]
+    if view == "unacknowledged":
+        return st == "new"
+    if view == "critical":
+        return (st == "new" and (inc["age_s"] or 0) >= UNACK_ALERT_S) or st == "escalated" or \
+            (inc["open"] and inc["priority"] in ("P0",))
+    if view == "live":
+        return inc["live"]
+    if view == "active":
+        return st in ("acknowledged", "assigned")
+    return st == view
+
+
+@api_router.get("/admin/incidents")
+async def admin_incidents(request: Request, view: str = "open", reason: Optional[str] = None,
+                          limit: int = Query(200, ge=1, le=500)):
+    await require_admin(request, "incidents")
+    evs = await _recent_incidents()
+    names = await _names_for(e.get("device_id") for e in evs)
+    incs = [_inc_summary(e, names) for e in evs]
+    counts = {v: sum(1 for i in incs if _matches_view(i, v)) for v in
+              ["open", "new", "unacknowledged", "active", "assigned", "escalated", "resolved", "closed",
+               "critical", "live", "all"]}
+    rows = [i for i in incs if _matches_view(i, view) and (not reason or i["reason"] == reason)]
+    # Most urgent first for open work, newest first for history
+    if view not in ("all", "history", "resolved", "closed"):
+        rows.sort(key=lambda i: (PRIORITIES.index(i["priority"]) if i["priority"] in PRIORITIES else 9,
+                                 i["status"] != "new", -(i["age_s"] or 0)))
+    return {"view": view, "counts": counts, "incidents": rows[:limit], "generated_at": _iso(datetime.now(timezone.utc))}
+
+
+async def _get_incident(sos_id: str) -> dict:
+    ev = await db.sos_events.find_one({"id": sos_id}, {"_id": 0})
+    if not ev:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    return ev
+
+
+async def _incident_detail(ev: dict) -> dict:
+    prof = await db.profiles.find_one({"device_id": ev.get("device_id")}, {"_id": 0, "name": 1, "phone": 1}) or {}
+    summary = _inc_summary(ev, {ev.get("device_id"): prof.get("name")})
+    last = ev.get("last_location")
+    return {
+        **summary,
+        "phone": prof.get("phone"),
+        "battery": ev.get("battery"),
+        "network": ev.get("network"),
+        "nearest_police": ev.get("nearest_police"),
+        "last_location": ({**last, "at": _iso(last.get("at"))} if last else None),
+        "trail": [{"lat": pt["lat"], "lng": pt["lng"]} for pt in (ev.get("trail") or []) if pt][-120:],
+        "start_location": ({"lat": ev["lat"], "lng": ev["lng"]} if ev.get("lat") is not None else None),
+        "contacts": [{"name": r.get("name"), "phone": r.get("phone"), "status": r.get("status"),
+                      "channels": r.get("channels"), "error": r.get("error")} for r in (ev.get("recipients") or [])],
+        "notes": [{**n, "at": _iso(n.get("at"))} for n in (ev.get("notes") or [])],
+        "timeline": [{**t, "at": _iso(t.get("at"))} for t in (ev.get("timeline") or [])],
+        "escalated_at": _iso(ev.get("escalated_at")),
+        "resolved_at": _iso(ev.get("resolved_at")),
+        "closed_at": _iso(ev.get("closed_at")),
+        "resolution": ev.get("resolution"),
+        "user_safe_at": _iso(ev.get("user_safe_at")),
+        "message": ev.get("message"),
+    }
+
+
+@api_router.get("/admin/incidents/{sos_id}")
+async def admin_incident(sos_id: str, request: Request):
+    me = await require_admin(request, "incidents")
+    ev = await _get_incident(sos_id)
+    # Personal data and location were shown: record who looked (once per admin per incident
+    # every 10 minutes, so the open case panel refreshing every few seconds doesn't flood the log)
+    key = (me["email"], sos_id)
+    if time.time() - _view_logged.get(key, 0) > VIEW_LOG_EVERY_S:
+        if len(_view_logged) > 20000:
+            _view_logged.clear()
+        _view_logged[key] = time.time()
+        await _audit(me["email"], "view_incident", sos_id[:8].upper())
+    return await _incident_detail(ev)
+
+
+async def _incident_team() -> List[str]:
+    rows = await db.admin_users.find({"sections": "incidents"}, {"_id": 0, "email": 1}).to_list(MAX_ADMINS)
+    return sorted(ADMIN_EMAILS) + [r["email"] for r in rows]
+
+
+@api_router.get("/admin/assignees")
+async def admin_assignees(request: Request):
+    await require_admin(request, "incidents")
+    return {"assignees": await _incident_team()}
+
+
+class IncidentAction(BaseModel):
+    action: str
+    text: Optional[str] = Field(default=None, max_length=2000)
+    assignee: Optional[str] = Field(default=None, max_length=254)
+    priority: Optional[str] = None
+
+
+@api_router.post("/admin/incidents/{sos_id}/action")
+async def admin_incident_action(sos_id: str, payload: IncidentAction, request: Request):
+    me = await require_admin(request, "incidents")
+    rate_limit(request, "incident-action", per_device=(120, 600), per_ip=(240, 600))
+    ev = await _get_incident(sos_id)
+    status = _inc_status(ev)
+    now = datetime.now(timezone.utc)
+    text = (payload.text or "").strip() or None
+    act = payload.action
+    sets: Dict[str, Any] = {}
+    entry_text = text
+
+    if act == "acknowledge":
+        if status != "new":
+            raise HTTPException(status_code=400, detail="This incident has already been acknowledged")
+        sets.update(status="acknowledged", acknowledged_at=now, acknowledged_by=me["email"])
+        entry_text = text or "Acknowledged"
+    elif act == "assign":
+        who = (payload.assignee or "").strip().lower()
+        if who not in await _incident_team():
+            raise HTTPException(status_code=400, detail="Choose someone with Incidents access")
+        sets["assigned_to"] = who
+        if status in ("new", "acknowledged"):
+            sets["status"] = "assigned"
+        if status == "new":
+            sets.update(acknowledged_at=now, acknowledged_by=me["email"])
+        entry_text = f"Assigned to {who}" + (f": {text}" if text else "")
+    elif act == "note":
+        if not text:
+            raise HTTPException(status_code=400, detail="Write a note first")
+    elif act == "escalate":
+        if status not in OPEN_STATUSES:
+            raise HTTPException(status_code=400, detail="Reopen the incident before escalating")
+        sets.update(status="escalated", escalated_at=now)
+        if status == "new":
+            sets.update(acknowledged_at=now, acknowledged_by=me["email"])
+        entry_text = "Escalated" + (f": {text}" if text else "")
+    elif act == "priority":
+        if payload.priority not in PRIORITIES:
+            raise HTTPException(status_code=400, detail="Priority must be P0 to P4")
+        sets["priority"] = payload.priority
+        entry_text = f"Priority set to {payload.priority}" + (f": {text}" if text else "")
+    elif act in ("resolve", "close"):
+        if not text:
+            raise HTTPException(status_code=400, detail="Write what happened before closing")
+        if act == "resolve":
+            sets.update(status="resolved", resolved_at=now, resolution=text)
+        else:
+            sets.update(status="closed", closed_at=now, resolution=ev.get("resolution") or text)
+        if not ev.get("acknowledged_at"):
+            sets.update(acknowledged_at=now, acknowledged_by=me["email"])
+        entry_text = ("Resolved: " if act == "resolve" else "Closed: ") + text
+    elif act == "reopen":
+        if status in OPEN_STATUSES:
+            raise HTTPException(status_code=400, detail="This incident is already open")
+        sets.update(status="acknowledged")
+        entry_text = "Reopened" + (f": {text}" if text else "")
+    else:
+        raise HTTPException(status_code=400, detail="Unknown action")
+
+    entry = {"at": now, "by": me["email"], "action": act, "text": entry_text}
+    update: Dict[str, Any] = {"$push": {"timeline": entry}}
+    if act == "note":
+        update["$push"]["notes"] = {"at": now, "by": me["email"], "text": text}
+    if sets:
+        update["$set"] = sets
+    await db.sos_events.update_one({"id": sos_id}, update)
+    await _audit(me["email"], f"incident_{act}", sos_id[:8].upper(), {"text": entry_text})
+    return await _incident_detail(await _get_incident(sos_id))
+
+
+# ----------------- Command centre: overview, audit, system -----------------
+_started_at = datetime.now(timezone.utc)
+
+
+@api_router.get("/admin/overview")
+async def admin_overview(request: Request):
+    me = await require_admin(request)
+    now = datetime.now(timezone.utc)
+    out: Dict[str, Any] = {"generated_at": _iso(now), "sections": me["sections"]}
+    if "users" in me["sections"]:
+        out["users"] = {
+            "registered": await db.profiles.count_documents({}),
+            "active_day": await db.profiles.count_documents({"last_seen": {"$gte": now - timedelta(days=1)}}),
+        }
+    if "incidents" in me["sections"]:
+        today = _today_start_utc()
+        evs = await _recent_incidents(days=30)
+        incs = [_inc_summary(e, {}) for e in evs]
+        unack = [i for i in incs if i["status"] == "new"]
+        week = [e for e in evs if _aware(e.get("shared_at")) >= now - timedelta(days=7) and e.get("acknowledged_at")]
+        ack_times = sorted(int((_aware(e["acknowledged_at"]) - _aware(e["shared_at"])).total_seconds()) for e in week)
+        today_incs = [i for i, e in zip(incs, evs) if _aware(e.get("shared_at")) >= today]
+        daily = {}
+        for e in evs:
+            k = _aware(e["shared_at"]).astimezone(IST).strftime("%Y-%m-%d")
+            daily[k] = daily.get(k, 0) + 1
+        out["incidents"] = {
+            "sos_today": len(today_incs),
+            "open": sum(1 for i in incs if i["open"]),
+            "unacknowledged": len(unack),
+            "oldest_unacknowledged_s": max((i["age_s"] or 0) for i in unack) if unack else None,
+            "critical": sum(1 for i in incs if _matches_view(i, "critical")),
+            "escalated": sum(1 for i in incs if i["status"] == "escalated"),
+            "live_locations": sum(1 for i in incs if i["live"]),
+            "resolved_today": sum(1 for e in evs if e.get("resolved_at") and _aware(e["resolved_at"]) >= today)
+            + sum(1 for e in evs if e.get("closed_at") and not e.get("resolved_at") and _aware(e["closed_at"]) >= today),
+            "median_ack_s_7d": ack_times[len(ack_times) // 2] if ack_times else None,
+            "acknowledged_7d": len(ack_times),
+            "by_reason_today": {r: sum(1 for i in today_incs if i["reason"] == r) for r in REASON_LABEL},
+            "daily_30d": [{"date": (datetime.now(IST) - timedelta(days=d)).strftime("%Y-%m-%d"),
+                           "value": daily.get((datetime.now(IST) - timedelta(days=d)).strftime("%Y-%m-%d"), 0)}
+                          for d in range(29, -1, -1)],
+        }
+    out["system"] = {
+        "database": DB_ERROR is None,
+        "twilio_sms": sms_configured(),
+        "twilio_whatsapp": whatsapp_configured(),
+        "assistant": bool(GEMINI_API_KEY or (HAS_EMERGENT and EMERGENT_LLM_KEY)),
+    }
+    return out
+
+
+@api_router.get("/admin/audit")
+async def admin_audit_log(request: Request, action: Optional[str] = None, limit: int = Query(200, ge=1, le=1000)):
+    await require_admin(request, "team")  # super admins only
+    q: Dict[str, Any] = {}
+    if action == "data_access":
+        q["action"] = "view_incident"
+    elif action:
+        q["action"] = action
+    rows = await db.admin_audit.find(q, {"_id": 0}).sort("at", -1).to_list(limit)
+    return {"entries": [{**r, "at": _iso(r.get("at"))} for r in rows]}
+
+
+@api_router.get("/admin/system")
+async def admin_system(request: Request):
+    await require_admin(request)
+    db_ms = None
+    db_ok = False
+    if db is not None and DB_ERROR is None:
+        t0 = time.perf_counter()
+        try:
+            await asyncio.wait_for(client.admin.command("ping"), timeout=5)
+            db_ok = True
+            db_ms = round((time.perf_counter() - t0) * 1000)
+        except Exception as e:
+            logger.warning(f"System check: database ping failed: {e}")
+    return {
+        "api": True,
+        "database": {"ok": db_ok, "latency_ms": db_ms},
+        "integrations": {
+            "sms": sms_configured(), "whatsapp": whatsapp_configured(),
+            "assistant": bool(GEMINI_API_KEY or (HAS_EMERGENT and EMERGENT_LLM_KEY)),
+            "maps_data": True, "google_sign_in": admin_configured(),
+        },
+        "server_started_at": _iso(_started_at),
+        "uptime_s": _age_s(_started_at),
+        "generated_at": _iso(datetime.now(timezone.utc)),
+    }
+
+
 app.include_router(api_router)
 
 app.add_middleware(
@@ -1516,6 +1871,8 @@ async def ensure_indexes():
         await db.admin_users.create_index("email", unique=True)
         await db.sos_events.create_index("id")
         await db.sos_events.create_index("track_token", sparse=True)
+        await db.sos_events.create_index([("shared_at", -1)])
+        await db.admin_audit.create_index([("at", -1)])
     except Exception as e:
         logger.warning(f"Index setup skipped: {e}")
 

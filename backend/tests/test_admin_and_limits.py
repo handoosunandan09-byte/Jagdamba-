@@ -46,6 +46,7 @@ def api(monkeypatch):
     monkeypatch.setattr(server.g_id_token, "verify_oauth2_token", fake_verify)
     monkeypatch.setattr(server, "_limiter", server.RateLimiter())
     monkeypatch.setattr(server, "_seen_at", {})
+    monkeypatch.setattr(server, "_view_logged", {})
     return TestClient(server.app)  # no "with": skips the startup hook that pings a real database
 
 
@@ -203,7 +204,7 @@ def test_region_recorded_from_area_lookup_and_counted(api, monkeypatch):
 
 def test_super_admin_manages_team_and_access_is_per_section(api):
     me = api.get("/api/admin/me", headers=auth("good")).json()
-    assert me["role"] == "super_admin" and set(me["sections"]) == {"users", "payments", "team"}
+    assert me["role"] == "super_admin" and set(me["sections"]) == {"users", "payments", "incidents", "team"}
 
     # A stranger isn't an admin yet
     assert api.get("/api/admin/me", headers=auth("helper")).status_code == 403
@@ -293,3 +294,71 @@ def test_live_location_sharing_and_privacy(api):
     # Unknown or malformed links
     assert api.get("/api/track/" + "y" * 22).status_code == 404
     assert api.get("/api/track/short").status_code == 404
+
+
+def test_incident_workflow_permissions_and_audit(api):
+    import anyio
+    phone = {"X-Device-Id": "dev-inc"}
+    api.put("/api/profile", json={"name": "Meera Iyer", "phone": "9876543210"}, headers=phone)
+    sos = api.post("/api/sos", json={"lat": 12.97, "lng": 77.59, "reason": "sos"}, headers=phone).json()
+    crash = api.post("/api/sos", json={"lat": 12.98, "lng": 77.60, "reason": "missed_checkin"}, headers=phone).json()
+
+    # Admins without the Incidents section can't see incidents
+    api.put("/api/admin/team", json={"email": "helper@example.com", "sections": ["users"]}, headers=auth("good"))
+    assert api.get("/api/admin/incidents", headers=auth("helper")).status_code == 403
+    assert api.get(f"/api/admin/incidents/{sos['id']}", headers=auth("helper")).status_code == 403
+
+    lst = api.get("/api/admin/incidents?view=open", headers=auth("good")).json()
+    assert lst["counts"]["unacknowledged"] == 2 and lst["counts"]["live"] == 2
+    first = lst["incidents"][0]
+    assert first["id"] == sos["id"] and first["priority"] == "P1" and first["name"] == "Meera Iyer"  # P1 before P2
+    assert lst["incidents"][1]["priority"] == "P2"
+
+    # Opening an incident shows contact details and is logged
+    d = api.get(f"/api/admin/incidents/{sos['id']}", headers=auth("good")).json()
+    assert d["phone"] == "9876543210" and d["last_location"]["lat"] == 12.97 and d["timeline"][0]["action"] == "created"
+
+    act = lambda body: api.post(f"/api/admin/incidents/{sos['id']}/action", json=body, headers=auth("good"))
+    assert act({"action": "acknowledge"}).json()["status"] == "acknowledged"
+    assert act({"action": "acknowledge"}).status_code == 400               # can't acknowledge twice
+    assert act({"action": "note"}).status_code == 400                       # empty note
+    assert act({"action": "note", "text": "Called user, no answer"}).json()["notes"][0]["text"] == "Called user, no answer"
+    assert act({"action": "assign", "assignee": "helper@example.com"}).status_code == 400  # no Incidents access
+    api.put("/api/admin/team", json={"email": "helper@example.com", "sections": ["users", "incidents"]}, headers=auth("good"))
+    r = act({"action": "assign", "assignee": "helper@example.com"}).json()
+    assert r["status"] == "assigned" and r["assigned_to"] == "helper@example.com"
+    assert act({"action": "priority", "priority": "P9"}).status_code == 400
+    assert act({"action": "priority", "priority": "P0"}).json()["priority"] == "P0"
+    assert act({"action": "escalate", "text": "Not reachable"}).json()["status"] == "escalated"
+    assert api.get("/api/admin/incidents?view=critical", headers=auth("good")).json()["counts"]["critical"] >= 1
+    assert act({"action": "resolve"}).status_code == 400                    # needs a resolution
+    assert act({"action": "resolve", "text": "User reached home safely"}).json()["status"] == "resolved"
+    assert act({"action": "close", "text": "Confirmed with family"}).json()["status"] == "closed"
+    assert act({"action": "escalate"}).status_code == 400                   # closed: reopen first
+    assert act({"action": "reopen", "text": "User called again"}).json()["status"] == "acknowledged"
+    assert act({"action": "bogus"}).status_code == 400
+
+    # The helper (now with Incidents access) can work on incidents but not see the audit log
+    assert api.get(f"/api/admin/incidents/{crash['id']}", headers=auth("helper")).status_code == 200
+    assert api.get("/api/admin/audit", headers=auth("helper")).status_code == 403
+
+    # User marking themselves safe shows on the incident timeline
+    api.post(f"/api/sos/{crash['id']}/end", headers=phone)
+    d2 = api.get(f"/api/admin/incidents/{crash['id']}", headers=auth("good")).json()
+    assert d2["user_safe"] is True and d2["timeline"][-1]["action"] == "user_safe" and d2["live"] is False
+
+    for _ in range(3):  # the open panel refreshing doesn't add more log entries
+        api.get(f"/api/admin/incidents/{sos['id']}", headers=auth("good"))
+    audit = api.get("/api/admin/audit?action=data_access", headers=auth("good")).json()["entries"]
+    assert sum(1 for e in audit if e["actor"] == ADMIN and e["target"] == sos["id"][:8].upper()) == 1
+    who = {(e["actor"], e["target"]) for e in audit}
+    assert ("helper@example.com", crash["id"][:8].upper()) in who and (ADMIN, sos["id"][:8].upper()) in who
+    actions = [e["action"] for e in api.get("/api/admin/audit", headers=auth("good")).json()["entries"]]
+    assert "incident_escalate" in actions and "incident_close" in actions
+
+    ov = api.get("/api/admin/overview", headers=auth("good")).json()
+    assert ov["incidents"]["sos_today"] == 2 and len(ov["incidents"]["daily_30d"]) == 30
+    assert ov["users"]["registered"] >= 1 and ov["system"]["database"] is True
+    # Users-only admins see no incident numbers on the overview
+    api.put("/api/admin/team", json={"email": "helper@example.com", "sections": ["users"]}, headers=auth("good"))
+    assert "incidents" not in api.get("/api/admin/overview", headers=auth("helper")).json()

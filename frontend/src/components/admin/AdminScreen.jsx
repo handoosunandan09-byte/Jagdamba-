@@ -13,19 +13,19 @@ import { toast } from "sonner";
 const num = new Intl.NumberFormat("en-IN");
 const inr = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 });
 const dayLabel = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
-const SECTION_LABEL = { users: "Users", payments: "Payments", team: "Team" };
+export const SECTION_LABEL = { users: "Users", payments: "Payments", incidents: "Incidents", team: "Team" };
 
-const Card = ({ children, className = "" }) => (
+export const Card = ({ children, className = "" }) => (
   <div className={`bg-[#0E1A3A] rounded-2xl border border-[#78BEFF]/20 p-4 ${className}`}>{children}</div>
 );
-const Tile = ({ label, value, hint, big }) => (
+export const Tile = ({ label, value, hint, big }) => (
   <Card className="min-w-0">
     <p className="text-[12px] text-[#93A3CC]">{label}</p>
     <p className={`${big ? "text-[30px]" : "text-[22px]"} font-extrabold text-[#EEF4FF] tabular-nums leading-tight mt-0.5`}>{value}</p>
     {hint && <p className="text-[11px] text-[#7484AE] mt-0.5">{hint}</p>}
   </Card>
 );
-const Note = ({ children }) => <p className="text-[12px] text-[#7484AE] leading-snug mt-2">{children}</p>;
+export const Note = ({ children }) => <p className="text-[12px] text-[#7484AE] leading-snug mt-2">{children}</p>;
 
 // ---------- 30-day bar chart (single series, so the heading names it; tap a bar for its value) ----------
 const niceMax = (v) => {
@@ -35,7 +35,7 @@ const niceMax = (v) => {
   return [1, 2, 2.5, 5, 10].map((m) => m * pow).find((s) => s >= rough) * 4;
 };
 
-const DailyBars = ({ title, series, unit, unitOne }) => {
+export const DailyBars = ({ title, series, unit, unitOne }) => {
   const [sel, setSel] = useState(null);
   const [table, setTable] = useState(false);
   const W = 400, H = 170, padL = 26, padR = 4, padT = 8, padB = 22;
@@ -103,7 +103,7 @@ const DailyBars = ({ title, series, unit, unitOne }) => {
 };
 
 // ---------- sections ----------
-const UsersPanel = ({ u }) => {
+export const UsersPanel = ({ u }) => {
   const r = u.regions || { by_state: [], by_city: [], unknown: 0 };
   const maxState = Math.max(1, ...r.by_state.map((s) => s.users));
   return (
@@ -164,7 +164,7 @@ const UsersPanel = ({ u }) => {
   );
 };
 
-const PaymentsPanel = ({ p }) => (
+export const PaymentsPanel = ({ p }) => (
   <div className="space-y-3">
     {!p.billing_live && (
       <div className="rounded-2xl border border-[#FF9933]/45 bg-[#FF9933]/10 p-3 text-[13px] text-[#EEF4FF]">
@@ -185,9 +185,9 @@ const PaymentsPanel = ({ p }) => (
   </div>
 );
 
-const SectionToggles = ({ value, onChange, disabled }) => (
-  <div className="flex gap-2">
-    {["users", "payments"].map((s) => {
+export const SectionToggles = ({ value, onChange, disabled }) => (
+  <div className="flex gap-2 flex-wrap">
+    {["incidents", "users", "payments"].map((s) => {
       const on = value.includes(s);
       return (
         <button
@@ -205,7 +205,7 @@ const SectionToggles = ({ value, onChange, disabled }) => (
   </div>
 );
 
-const TeamPanel = () => {
+export const TeamPanel = () => {
   const [team, setTeam] = useState(null);
   const [error, setError] = useState(null);
   const [email, setEmail] = useState("");
@@ -312,7 +312,7 @@ const TeamPanel = () => {
 };
 
 // ---------- sign-in ----------
-const SignIn = ({ config, onSignedIn, message }) => {
+export const SignIn = ({ config, onSignedIn, message }) => {
   const btnRef = useRef(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
@@ -455,6 +455,6 @@ const AdminScreen = ({ onBack }) => {
   );
 };
 
-const Spinner = () => <div className="flex justify-center py-10"><Loader2 className="h-6 w-6 text-[#56E6FF] animate-spin" /></div>;
+export const Spinner = () => <div className="flex justify-center py-10"><Loader2 className="h-6 w-6 text-[#56E6FF] animate-spin" /></div>;
 
 export default AdminScreen;

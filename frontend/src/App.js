@@ -14,7 +14,7 @@ const RecordingsScreen = lazy(() => import("./components/RecordingsScreen"));
 const SosScreen = lazy(() => import("./components/SosScreen"));
 const ContactsScreen = lazy(() => import("./components/ContactsScreen"));
 const GuardianScreen = lazy(() => import("./components/GuardianScreen"));
-const AdminScreen = lazy(() => import("./components/admin/AdminScreen"));
+const AdminConsole = lazy(() => import("./components/admin/console/AdminConsole"));
 import { EmergencyProvider } from "./context/EmergencyContext";
 import { UserProvider, useUser } from "./context/UserContext";
 import OnboardingScreen from "./components/OnboardingScreen";
@@ -72,8 +72,6 @@ function AppShell() {
         return null; // kept mounted below so crash detection keeps running on other screens
       case "fingerprint":
         return <FingerprintSetup onBack={() => navigate("profile")} />;
-      case "admin":
-        return <AdminScreen onBack={() => navigate("profile")} />;
       case "recordings":
         return <RecordingsScreen onBack={() => navigate("profile")} />;
       case "talk":
@@ -118,9 +116,18 @@ function AppShell() {
               <button onClick={reloadProfile} className="mt-3 text-[14px] font-semibold text-[#56E6FF]">Try again</button>
             </div>
           )}
-          <Toaster position="top-center" richColors theme="dark" theme="dark" toastOptions={{ style: { borderRadius: "16px" } }} />
+          <Toaster position="top-center" richColors theme="dark" toastOptions={{ style: { borderRadius: "16px" } }} />
         </div>
       </div>
+    );
+  }
+
+  // Admin command centre: full browser window, outside the phone frame
+  if (screen === "admin") {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-[#02050F]" />}>
+        <AdminConsole onExit={() => { try { window.history.replaceState(null, "", "/"); } catch (e) { /* noop */ } navigate("profile"); }} />
+      </Suspense>
     );
   }
 
@@ -188,7 +195,17 @@ const trackToken = () => {
   return m ? m[1] : null;
 };
 
+const isAdminPath = () => typeof window !== "undefined" && window.location.pathname.replace(/\/+$/, "") === "/admin";
+
 function App() {
+  // jgdmba.netlify.app/admin: the command centre opens directly, without the citizen app's setup
+  if (isAdminPath()) {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-[#02050F]" />}>
+        <AdminConsole />
+      </Suspense>
+    );
+  }
   const token = trackToken();
   if (token) {
     return (
