@@ -3,8 +3,14 @@ import { useEmergency } from "../../context/EmergencyContext";
 import { whatsappUrl } from "../../lib/api";
 import {
   ShieldAlert, X, Phone, MapPin, Video, VideoOff, EyeOff, Eye,
-  BatteryMedium, Signal, Loader2, Share2, Check, Send,
+  BatteryMedium, Signal, Loader2, Share2, Check, Send, SwitchCamera, Radio,
 } from "lucide-react";
+
+const ago = (t) => {
+  if (!t) return null;
+  const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+  return s < 60 ? `${s}s ago` : `${Math.round(s / 60)} min ago`;
+};
 
 // ---- Abort countdown (false-alarm window before alerts fire) ----
 const AbortSheet = () => {
@@ -81,8 +87,14 @@ const DiscreetScreen = ({ onExit }) => (
 
 // ---- Live recording PiP ----
 const RecordingPiP = () => {
-  const { stream, recording, mediaError, recordingKind } = useEmergency();
+  const { stream, recording, mediaError, recordingKind, cameraFacing, switchCamera } = useEmergency();
   const videoRef = useRef(null);
+  const [switching, setSwitching] = useState(false);
+  const flip = async () => {
+    if (switching) return;
+    setSwitching(true);
+    try { await switchCamera(); } finally { setSwitching(false); }
+  };
   useEffect(() => {
     if (videoRef.current && stream) videoRef.current.srcObject = stream;
   }, [stream]);
@@ -105,20 +117,33 @@ const RecordingPiP = () => {
   }
   return (
     <div className="relative rounded-xl overflow-hidden w-[132px] h-[176px] bg-black border border-white/20 shadow-lg">
-      <video ref={videoRef} autoPlay muted playsInline className="w-full h-full object-cover" />
+      <video ref={videoRef} autoPlay muted playsInline className={`w-full h-full object-cover ${cameraFacing === "user" ? "-scale-x-100" : ""}`} />
       <span className="absolute top-1.5 left-1.5 flex items-center gap-1 bg-black/60 rounded-full px-2 py-0.5">
         <span className="h-2 w-2 rounded-full bg-[#DC2626] animate-pulse" />
         <span className="text-[9px] font-bold text-white">REC</span>
       </span>
-      {!recording && <span className="absolute inset-0 flex items-center justify-center"><Loader2 className="h-5 w-5 text-white animate-spin" /></span>}
+      {(!recording || switching) && <span className="absolute inset-0 flex items-center justify-center bg-black/30"><Loader2 className="h-5 w-5 text-white animate-spin" /></span>}
+      {recording && (
+        <button
+          onClick={flip}
+          disabled={switching}
+          aria-label={cameraFacing === "user" ? "Switch to back camera" : "Switch to front camera"}
+          className="absolute bottom-1.5 right-1.5 h-9 w-9 rounded-full bg-black/60 text-white flex items-center justify-center"
+        >
+          <SwitchCamera className="h-4 w-4" />
+        </button>
+      )}
+      <span className="absolute bottom-2 left-1.5 text-[9px] font-semibold text-white/85 bg-black/50 rounded px-1">{cameraFacing === "user" ? "FRONT" : "BACK"}</span>
     </div>
   );
 };
 
 // ---- Active crisis mode ----
 const CrisisMode = () => {
-  const { dispatchResult, dispatching, discreet, setDiscreet, recording } = useEmergency();
+  const { dispatchResult, dispatching, discreet, setDiscreet, recording, live } = useEmergency();
   const [showPin, setShowPin] = useState(false);
+  const [, tick] = useState(0);
+  useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, []);
 
   if (discreet) return <DiscreetScreen onExit={() => setDiscreet(false)} />;
 
@@ -130,7 +155,7 @@ const CrisisMode = () => {
   const shareNow = async () => {
     if (!r) return;
     if (navigator.share) {
-      try { await navigator.share({ title: "Jagdamba Emergency", text: r.message, url: r.maps_link }); return; } catch (e) { /* fall through */ }
+      try { await navigator.share({ title: "Jagdamba Emergency", text: r.message, url: r.track_url || r.maps_link }); return; } catch (e) { /* fall through */ }
     }
     if (r.smsUri) window.location.href = r.smsUri;
   };
@@ -151,6 +176,15 @@ const CrisisMode = () => {
           <p className="flex items-center gap-2">
             🚨 {dispatching ? "SENDING ALERTS…" : sentCount > 0 ? `ALERT SENT TO ${sentCount} OF ${recipientCount} TRUSTED CONTACT${recipientCount !== 1 ? "S" : ""}` : "TAP WHATSAPP BELOW TO ALERT YOUR CONTACTS"}
           </p>
+          {live.status !== "off" && (
+            <p className="flex items-center gap-2">
+              <Radio className="h-3.5 w-3.5" />
+              {live.status === "on" && (live.lastSentAt ? `LIVE LOCATION SHARED · UPDATED ${ago(live.lastSentAt).toUpperCase()}` : "LIVE LOCATION SHARED · WAITING FOR GPS…")}
+              {live.status === "retrying" && "LIVE LOCATION · NO INTERNET, RETRYING…"}
+              {live.status === "no_gps" && "LIVE LOCATION · GPS UNAVAILABLE"}
+              {live.status === "ended" && "LIVE LOCATION SHARING ENDED"}
+            </p>
+          )}
           {police && (
             <p className="flex items-center gap-2">
               📍 NEAREST POLICE: {police.name} ({police.distance_m}m)

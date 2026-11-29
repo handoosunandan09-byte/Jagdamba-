@@ -1,16 +1,28 @@
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import { shareSos, buildSmsUri } from "../lib/api";
+import { useUser } from "../context/UserContext";
 
 // Builds the emergency payload and dispatches it. Fails gracefully — location/SMS
 // still fire even if media recording failed.
 export const useSOSDispatch = () => {
+  // The app already follows the phone's position for the home screen. If a fresh GPS fix
+  // doesn't arrive quickly (indoors, weak signal), the SOS uses that last known position
+  // instead of going out with no location at all.
+  const { coords: known } = useUser() || {};
+  const knownRef = useRef(known);
+  knownRef.current = known;
+
   const getPosition = () =>
     new Promise((resolve) => {
-      if (!navigator.geolocation) return resolve(null);
+      const fallback = () => {
+        const k = knownRef.current;
+        resolve(k ? { latitude: k.lat, longitude: k.lng, accuracy: k.accuracy ?? null } : null);
+      };
+      if (!navigator.geolocation) return fallback();
       navigator.geolocation.getCurrentPosition(
         (pos) => resolve(pos.coords),
-        () => resolve(null),
-        { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
+        fallback,
+        { enableHighAccuracy: true, timeout: 6000, maximumAge: 30000 }
       );
     });
 

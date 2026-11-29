@@ -59,6 +59,14 @@ export const getSafeRoutes = async ({ from, to }) =>
 
 // ---- SOS ----
 export const shareSos = async (payload) => (await http.post("/sos", payload)).data;
+// Live location while SOS is active (short timeout: the next update retries anyway)
+export const sendSosLocation = async (sosId, payload) =>
+  (await http.post(`/sos/${encodeURIComponent(sosId)}/location`, payload, { timeout: 12000 })).data;
+export const endSosSharing = async (sosId) =>
+  (await http.post(`/sos/${encodeURIComponent(sosId)}/end`, {}, { timeout: 15000 })).data;
+// Public tracking page for trusted contacts (no device id needed; the link itself is the key)
+export const getTrack = async (token) =>
+  (await axios.get(`${API}/track/${encodeURIComponent(token)}`, { timeout: 75000 })).data;
 
 // ---- Contacts ----
 export const getContacts = async () => (await http.get("/contacts")).data;
