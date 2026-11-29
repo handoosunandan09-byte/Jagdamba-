@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from "react";
-import { emergencyContacts } from "../config";
+import React, { useEffect, useRef, useState } from "react";
+import { emergencyContacts, APP_VERSION } from "../config";
 import { useUser } from "../context/UserContext";
 import { getContacts } from "../lib/api";
-import { MapPin, Phone, Bell, Users, ChevronRight, Pencil, LocateFixed, KeyRound, Film, Fingerprint } from "lucide-react";
+import { MapPin, Phone, Bell, Users, ChevronRight, Pencil, LocateFixed, KeyRound, Film, Fingerprint, ShieldCheck } from "lucide-react";
+import { adminHint } from "../lib/adminAuth";
 import { bioEnrolled } from "../lib/biometric";
 import { toast } from "sonner";
 
@@ -15,6 +16,15 @@ const ProfileScreen = ({ onNavigate }) => {
   const { profile, locationLabel, locStatus, retryLocation } = useUser();
   const [contactCount, setContactCount] = useState(null);
   const [notif, setNotif] = useState(notifState());
+  // Hidden admin entry: 7 quick taps on the version line. The Admin row below only appears on a
+  // phone or browser where an admin has signed in; the server checks every admin request anyway.
+  const taps = useRef({ n: 0, t: 0 });
+  const onVersionTap = () => {
+    const now = Date.now();
+    taps.current = now - taps.current.t < 1500 ? { n: taps.current.n + 1, t: now } : { n: 1, t: now };
+    if (taps.current.n >= 7) { taps.current = { n: 0, t: 0 }; onNavigate("admin"); }
+  };
+  const isAdmin = !!adminHint();
 
   useEffect(() => {
     getContacts().then((c) => setContactCount(c.length)).catch(() => setContactCount(null));
@@ -40,6 +50,7 @@ const ProfileScreen = ({ onNavigate }) => {
     { icon: Bell, label: "Alert notifications", value: notif, onClick: enableNotifications },
     { icon: Film, label: "SOS recordings", value: "Video + voice", onClick: () => onNavigate("recordings") },
     { icon: KeyRound, label: "App permissions", value: "Review", onClick: () => onNavigate("apppermissions") },
+    ...(isAdmin ? [{ icon: ShieldCheck, label: "Admin console", value: "", onClick: () => onNavigate("admin") }] : []),
   ];
 
   return (
@@ -85,6 +96,10 @@ const ProfileScreen = ({ onNavigate }) => {
               })}
             </div>
           </div>
+
+          <button onClick={onVersionTap} className="block w-full text-center text-[11px] text-[#4A5A85] pt-4 pb-2 select-none">
+            Jagdamba v{APP_VERSION}
+          </button>
         </div>
       </div>
     </div>
