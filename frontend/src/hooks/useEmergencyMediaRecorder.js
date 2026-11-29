@@ -1,7 +1,7 @@
 import { useRef, useState, useCallback } from "react";
 import { saveChunk, saveMeta, buildEvidenceBlob } from "../lib/emergencyDB";
 
-// Records the front camera + microphone during an SOS (voice only if the camera is blocked) with MediaRecorder, writing a
+// Records the back camera + microphone during an SOS by default (voice only if the camera is blocked), writing a
 // chunk to IndexedDB every 2 s so nothing is lost if the phone or tab dies.
 // If the camera is blocked it falls back to a voice-only recording.
 // Never throws to the caller.
@@ -27,8 +27,10 @@ export const useEmergencyMediaRecorder = () => {
   const [mediaError, setMediaError] = useState(null);
   const [stream, setStream] = useState(null);
   const [kind, setKind] = useState(null); // video | audio
+  const [facing, setFacing] = useState("environment"); // environment = back camera, user = front
+  const facingRef = useRef("environment");
 
-  const start = useCallback(async (evidenceId, { audioOnly = false, label = "SOS" } = {}) => {
+  const start = useCallback(async (evidenceId, { audioOnly = false, label = "SOS", facing: want = "environment" } = {}) => {
     evidenceIdRef.current = evidenceId;
     seqRef.current = 0;
     setMediaError(null);
@@ -37,7 +39,10 @@ export const useEmergencyMediaRecorder = () => {
     try {
       if (!audioOnly) {
         try {
-          s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: true }); // front camera + voice
+          // "ideal" so phones/laptops with only one camera still record
+          s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: want } }, audio: true });
+          facingRef.current = want;
+          setFacing(want);
         } catch (camErr) {
           // Camera blocked or missing — still capture the voice
           setMediaError(camErr.name || "CameraError");
@@ -53,7 +58,10 @@ export const useEmergencyMediaRecorder = () => {
 
       const mime = pickMime(isAudio);
       mimeRef.current = mime;
-      await saveMeta(evidenceId, { mimeType: mime, kind: kindRef.current, label, startedAt: Date.now() });
+      await saveMeta(evidenceId, {
+        mimeType: mime, kind: kindRef.current, startedAt: Date.now(),
+        label: isAudio ? label : `${label} (${facingRef.current === "user" ? "front" : "back"} camera)`,
+      });
 
       const rec = new MediaRecorder(s, { mimeType: mime });
       recorderRef.current = rec;
@@ -99,5 +107,17 @@ export const useEmergencyMediaRecorder = () => {
     return { blob, meta: { evidenceId: id, kind: kindRef.current, mimeType: mimeRef.current, stoppedAt } };
   }, []);
 
-  return { start, stop, recording, mediaError, stream, kind };
+  // Switches between back and front camera. A phone can't change cameras inside one recording,
+  // so the current clip is saved and a new clip starts; both appear in SOS recordings.
+  const switchCamera = useCallback(async () => {
+    if (kindRef.current !== "video" || !recorderRef.current) return null;
+    const next = facingRef.current === "user" ? "environment" : "user";
+    const base = String(evidenceIdRef.current).replace(/-cam\d+$/, "");
+    const part = (Number((String(evidenceIdRef.current).match(/-cam(\d+)$/) || [])[1]) || 1) + 1;
+    const saved = await stop();
+    const res = await start(`${base}-cam${part}`, { label: "SOS", facing: next });
+    return { saved, res };
+  }, [start, stop]);
+
+  return { start, stop, switchCamera, recording, mediaError, stream, kind, facing };
 };

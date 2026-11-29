@@ -180,7 +180,23 @@ function AppShell() {
   );
 }
 
+// Live-location links sent to trusted contacts: /t/<token>. Opens straight away,
+// without the app's setup, permissions or profile.
+const TrackPage = lazy(() => import("./components/TrackPage"));
+const trackToken = () => {
+  const m = typeof window !== "undefined" && window.location.pathname.match(/^\/t\/([A-Za-z0-9_-]{16,64})\/?$/);
+  return m ? m[1] : null;
+};
+
 function App() {
+  const token = trackToken();
+  if (token) {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-[#02050F]" />}>
+        <TrackPage token={token} />
+      </Suspense>
+    );
+  }
   return (
     <UserProvider>
       <AppShell />

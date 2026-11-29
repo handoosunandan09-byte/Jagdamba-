@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from typing import List, Optional, Dict, Any
 from collections import OrderedDict
 import uuid
+import secrets
 import json
 from datetime import datetime, timezone, timedelta
 
@@ -89,6 +90,8 @@ OVERPASS_URLS = [u.strip() for u in os.environ.get(
 NOMINATIM_URL = os.environ.get('NOMINATIM_URL', 'https://nominatim.openstreetmap.org')
 OSRM_URL = os.environ.get('OSRM_URL', 'https://routing.openstreetmap.de/routed-foot')
 # OSM services require an identifying User-Agent with a contact.
+# Website address used in live-location links sent to trusted contacts
+PUBLIC_APP_URL = os.environ.get('PUBLIC_APP_URL', 'https://jgdmba.netlify.app').rstrip('/')
 OSM_USER_AGENT = os.environ.get('OSM_USER_AGENT', 'Jagdamba-Safety-App/1.0 (contact: set OSM_USER_AGENT)')
 
 app = FastAPI(title="Jagdamba API")
@@ -617,6 +620,7 @@ class SosResponse(BaseModel):
     battery: Optional[int] = None
     network: Optional[str] = None
     landmark: Optional[str] = None
+    track_url: Optional[str] = None  # private live-location link for trusted contacts
 
 
 def _initials(name: str) -> str:
@@ -910,9 +914,12 @@ async def create_sos(payload: SosCreate, request: Request):
         "crash": "a possible crash or hard fall was detected",
         "missed_checkin": "they missed a safety check-in",
     }.get(payload.reason or "", "they pressed SOS")
+    track_token = secrets.token_urlsafe(16)
+    track_url = f"{PUBLIC_APP_URL}/t/{track_token}"
     lines = [f"SOS from {name} via Jagdamba: {reason} and they may need help now."]
+    lines.append(f"Live location: {track_url}")
     if maps_link:
-        lines.append(f"Location: {maps_link}")
+        lines.append(f"Location when SOS started: {maps_link}")
     if landmark:
         lines.append(f"Near: {landmark}")
     if payload.battery is not None:
@@ -920,10 +927,24 @@ async def create_sos(payload: SosCreate, request: Request):
     lines.append("Please call them right away. If you can't reach them, call 112.")
     message = "\n".join(lines)
 
+    # Record the SOS before sending anything, so it is never lost if messaging is slow or fails
+    now = datetime.now(timezone.utc)
+    first_point = ({"lat": payload.lat, "lng": payload.lng, "accuracy": payload.accuracy, "at": now}
+                   if has_fix else None)
+    await db.sos_events.insert_one({
+        "id": sos_id, "device_id": did, "lat": payload.lat, "lng": payload.lng, "accuracy": payload.accuracy,
+        "maps_link": maps_link, "message": message, "battery": payload.battery, "network": payload.network,
+        "landmark": landmark, "evidence_id": payload.evidence_id, "reason": payload.reason,
+        "nearest_police": nearest_police, "shared_at": now, "delivery": "pending", "recipients": [],
+        # Live location sharing
+        "track_token": track_token, "live": True, "first_name": (name.split() or ["Someone"])[0],
+        "last_location": first_point, "trail": [first_point] if first_point else [],
+    })
+
     delivery = "twilio" if twilio_configured() else "not_configured"
     recipients: List[SosRecipient] = []
     if delivery == "twilio" and contacts:
-        variables = {"1": name, "2": reason, "3": maps_link or (landmark or "location unavailable")}
+        variables = {"1": name, "2": reason, "3": track_url}
         async with httpx.AsyncClient(timeout=15) as http:
             async def deliver(c: Contact):
                 channels: Dict[str, Dict[str, Any]] = {}
@@ -948,21 +969,98 @@ async def create_sos(payload: SosCreate, request: Request):
     else:
         recipients = [SosRecipient(name=c.name, phone=c.phone, status="not_sent") for c in contacts]
 
-    doc = {
-        "id": sos_id, "device_id": did, "lat": payload.lat, "lng": payload.lng, "accuracy": payload.accuracy,
-        "channel": "whatsapp" if whatsapp_configured() else "sms", "delivery": delivery, "maps_link": maps_link, "message": message,
-        "recipients": [r.dict() for r in recipients], "battery": payload.battery, "network": payload.network,
-        "landmark": landmark, "evidence_id": payload.evidence_id, "reason": payload.reason,
-        "nearest_police": nearest_police, "shared_at": datetime.now(timezone.utc),
-    }
-    await db.sos_events.insert_one(doc)
+    channel = "whatsapp" if whatsapp_configured() else "sms"
+    await db.sos_events.update_one({"id": sos_id}, {"$set": {
+        "channel": channel, "delivery": delivery, "recipients": [r.dict() for r in recipients],
+    }})
     sent = sum(1 for r in recipients if r.status == 'sent')
     logger.info(f"SOS {sos_id}: delivery={delivery}, sent {sent}/{len(recipients)}")
     return SosResponse(
-        id=sos_id, maps_link=maps_link or "https://www.google.com/maps", message=message, channel="whatsapp" if whatsapp_configured() else "sms",
-        delivery=delivery, recipients=recipients, shared_at=doc["shared_at"], nearest_police=nearest_police,
-        battery=payload.battery, network=payload.network, landmark=landmark,
+        id=sos_id, maps_link=maps_link or "https://www.google.com/maps", message=message, channel=channel,
+        delivery=delivery, recipients=recipients, shared_at=now, nearest_police=nearest_police,
+        battery=payload.battery, network=payload.network, landmark=landmark, track_url=track_url,
     )
+
+
+# ----------------- Routes: live location during SOS -----------------
+# The phone sends its position every few seconds while SOS is active. Trusted contacts open a
+# private link (/t/<token>) that shows it. Sharing stops when the user cancels SOS, or after
+# TRACK_MAX_HOURS. After that the link shows no location at all.
+TRACK_MAX_HOURS = 24
+TRAIL_POINTS = 120
+
+
+class LocationUpdate(BaseModel):
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+    accuracy: Optional[float] = Field(default=None, ge=0, le=100000)
+    battery: Optional[int] = Field(default=None, ge=0, le=100)
+
+
+def _aware(d):
+    return None if d is None else (d if d.tzinfo else d.replace(tzinfo=timezone.utc))
+
+
+def _sharing_open(ev: dict) -> bool:
+    started = _aware(ev.get("shared_at"))
+    return bool(ev.get("live")) and started is not None and \
+        datetime.now(timezone.utc) - started < timedelta(hours=TRACK_MAX_HOURS)
+
+
+async def _own_sos(sos_id: str, request: Request) -> dict:
+    did = device_id(request)
+    ev = await db.sos_events.find_one({"id": sos_id, "device_id": did}, {"_id": 0, "id": 1, "live": 1, "shared_at": 1})
+    if not ev:
+        raise HTTPException(status_code=404, detail="SOS not found")
+    return ev
+
+
+@api_router.post("/sos/{sos_id}/location")
+async def sos_location(sos_id: str, payload: LocationUpdate, request: Request):
+    rate_limit(request, "sos-loc", per_device=(40, 300), per_ip=(200, 300))
+    ev = await _own_sos(sos_id, request)
+    if not _sharing_open(ev):
+        return {"live": False}
+    point = {"lat": payload.lat, "lng": payload.lng, "accuracy": payload.accuracy, "at": datetime.now(timezone.utc)}
+    update: Dict[str, Any] = {"$set": {"last_location": point},
+                              "$push": {"trail": {"$each": [point], "$slice": -TRAIL_POINTS}}}
+    if payload.battery is not None:
+        update["$set"]["battery"] = payload.battery
+    await db.sos_events.update_one({"id": sos_id}, update)
+    return {"live": True}
+
+
+@api_router.post("/sos/{sos_id}/end")
+async def sos_end(sos_id: str, request: Request):
+    await _own_sos(sos_id, request)
+    await db.sos_events.update_one({"id": sos_id}, {"$set": {"live": False, "ended_at": datetime.now(timezone.utc)}})
+    return {"live": False}
+
+
+def _iso(d):
+    d = _aware(d)
+    return d.isoformat() if d else None
+
+
+@api_router.get("/track/{token}")
+async def track(token: str, request: Request):
+    rate_limit(request, "track", per_device=(120, 600), per_ip=(120, 600))
+    if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", token or ""):
+        raise HTTPException(status_code=404, detail="This link is not valid")
+    ev = await db.sos_events.find_one({"track_token": token}, {"_id": 0})
+    if not ev:
+        raise HTTPException(status_code=404, detail="This link is not valid")
+    base = {"name": ev.get("first_name") or "Someone", "started_at": _iso(ev.get("shared_at"))}
+    if not _sharing_open(ev):
+        # Privacy: once sharing ends, the link reveals no location at all
+        return {**base, "live": False, "ended_at": _iso(ev.get("ended_at"))}
+    last = ev.get("last_location")
+    return {
+        **base, "live": True, "battery": ev.get("battery"),
+        "last": ({**last, "at": _iso(last.get("at"))} if last else None),
+        "trail": [{"lat": pt["lat"], "lng": pt["lng"]} for pt in (ev.get("trail") or []) if pt][-60:],
+        "landmark": ev.get("landmark"),
+    }
 
 
 # ----------------- Routes: spatial intelligence -----------------
@@ -1416,6 +1514,8 @@ async def ensure_indexes():
         await db.subscriptions.create_index("status")
         await db.payments.create_index([("at", -1)])
         await db.admin_users.create_index("email", unique=True)
+        await db.sos_events.create_index("id")
+        await db.sos_events.create_index("track_token", sparse=True)
     except Exception as e:
         logger.warning(f"Index setup skipped: {e}")
 

@@ -245,3 +245,51 @@ def test_super_admin_manages_team_and_access_is_per_section(api):
     import anyio
     log = anyio.run(lambda: server.db.admin_audit.find({}, {"_id": 0, "action": 1, "target": 1}).to_list(10))
     assert [a["action"] for a in log] == ["add_admin", "update_admin", "remove_admin"]
+
+
+def test_live_location_sharing_and_privacy(api):
+    import anyio
+    owner = {"X-Device-Id": "dev-live"}
+    api.put("/api/profile", json={"name": "Asha Rao"}, headers=owner)
+    r = api.post("/api/sos", json={"reason": "sos"}, headers=owner).json()  # no GPS fix yet
+    url = r["track_url"]
+    token = url.rsplit("/t/", 1)[1]
+    assert url.startswith("https://jgdmba.netlify.app/t/") and len(token) >= 16
+    assert f"Live location: {url}" in r["message"]
+
+    # Before any location arrives, the link is live but empty
+    t = api.get(f"/api/track/{token}").json()
+    assert t["live"] is True and t["last"] is None and t["name"] == "Asha"
+
+    # Only the phone that raised the SOS can send its location
+    loc = {"lat": 12.9716, "lng": 77.5946, "accuracy": 15, "battery": 41}
+    assert api.post(f"/api/sos/{r['id']}/location", json=loc, headers={"X-Device-Id": "someone-else"}).status_code == 404
+    assert api.post(f"/api/sos/{r['id']}/location", json=loc, headers=owner).json() == {"live": True}
+    api.post(f"/api/sos/{r['id']}/location", json={**loc, "lat": 12.9720}, headers=owner)
+    bad = api.post(f"/api/sos/{r['id']}/location", json={"lat": 999, "lng": 1}, headers=owner)
+    assert bad.status_code == 422
+
+    t = api.get(f"/api/track/{token}").json()
+    assert t["live"] is True and t["last"]["lat"] == 12.9720 and t["battery"] == 41
+    assert len(t["trail"]) == 2
+    # The link never reveals the phone number, device or full name
+    assert "dev-live" not in str(t) and "Rao" not in str(t)
+
+    # Ending SOS stops sharing: the link shows no location at all
+    assert api.post(f"/api/sos/{r['id']}/end", headers=owner).json() == {"live": False}
+    t = api.get(f"/api/track/{token}").json()
+    assert t["live"] is False and "last" not in t and "trail" not in t
+    assert api.post(f"/api/sos/{r['id']}/location", json=loc, headers=owner).json() == {"live": False}
+
+    # A second SOS older than 24 hours also stops sharing
+    old_token = "x" * 22
+    anyio.run(lambda: server.db.sos_events.insert_one({
+        "id": "old", "device_id": "d", "track_token": old_token, "live": True, "first_name": "Old",
+        "shared_at": datetime.now(timezone.utc) - timedelta(hours=25),
+        "last_location": {"lat": 1, "lng": 1, "at": datetime.now(timezone.utc)},
+    }))
+    assert api.get(f"/api/track/{old_token}").json()["live"] is False
+
+    # Unknown or malformed links
+    assert api.get("/api/track/" + "y" * 22).status_code == 404
+    assert api.get("/api/track/short").status_code == 404
