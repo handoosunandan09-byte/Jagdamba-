@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useEmergency } from "../../context/EmergencyContext";
 import { whatsappUrl } from "../../lib/api";
+import { friendlyCameraError } from "../../hooks/useEmergencyMediaRecorder";
+import { toast } from "sonner";
 import {
-  ShieldAlert, X, Phone, MapPin, Video, VideoOff, EyeOff, Eye,
+  ShieldAlert, X, Phone, MapPin, Video, EyeOff, Eye,
   BatteryMedium, Signal, Loader2, Share2, Check, Send, SwitchCamera, Radio,
 } from "lucide-react";
 
@@ -85,36 +87,48 @@ const DiscreetScreen = ({ onExit }) => (
   </div>
 );
 
-// ---- Live recording PiP ----
+// ---- Live recording PiP (always offers camera controls) ----
 const RecordingPiP = () => {
   const { stream, recording, mediaError, recordingKind, cameraFacing, switchCamera } = useEmergency();
   const videoRef = useRef(null);
   const [switching, setSwitching] = useState(false);
-  const flip = async () => {
-    if (switching) return;
-    setSwitching(true);
-    try { await switchCamera(); } finally { setSwitching(false); }
-  };
   useEffect(() => {
     if (videoRef.current && stream) videoRef.current.srcObject = stream;
   }, [stream]);
 
-  if (recording && recordingKind === "audio") {
+  const change = async (want) => {
+    if (switching) return;
+    setSwitching(true);
+    try {
+      const r = await switchCamera(want);
+      if (r && !r.ok) {
+        toast.error("Couldn't switch camera", { description: friendlyCameraError(r.error) || "Recording continues." });
+      } else if (r && r.ok && r.matched === false) {
+        toast("This phone only offered one camera", { description: "Recording continues with it." });
+      }
+    } finally { setSwitching(false); }
+  };
+
+  const busy = switching || (!recording && !mediaError);
+  const btn = "h-9 rounded-full bg-black/60 text-white text-[11px] font-bold px-3 flex items-center justify-center gap-1 disabled:opacity-50";
+
+  // Voice only (camera didn't start): show why + buttons to try the cameras
+  if (!busy && recordingKind !== "video") {
     return (
-      <div className="rounded-xl bg-[#1A1A1A] border border-white/10 p-3 flex items-center gap-2 w-[150px]">
-        <span className="h-2.5 w-2.5 rounded-full bg-[#DC2626] animate-pulse shrink-0" />
-        <span className="text-[10px] text-white/85 leading-tight">Recording voice{mediaError ? " (camera blocked)" : ""}</span>
+      <div className="rounded-xl bg-[#1A1A1A] border border-white/15 p-2.5 w-[170px] space-y-2">
+        <div className="flex items-center gap-2">
+          <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${recording ? "bg-[#DC2626] animate-pulse" : "bg-[#F59E0B]"}`} />
+          <span className="text-[11px] font-semibold text-white/90 leading-tight">{recording ? "Recording voice" : "Not recording"}</span>
+        </div>
+        {mediaError && <p className="text-[10px] text-white/65 leading-snug">{friendlyCameraError(mediaError)}</p>}
+        <div className="grid gap-1.5">
+          <button onClick={() => change("environment")} disabled={switching} className={btn}><Video className="h-3.5 w-3.5" /> Back camera</button>
+          <button onClick={() => change("user")} disabled={switching} className={btn}><Video className="h-3.5 w-3.5" /> Front camera</button>
+        </div>
       </div>
     );
   }
-  if (mediaError) {
-    return (
-      <div className="rounded-xl bg-[#1A1A1A] border border-white/10 p-3 flex items-center gap-2 w-[150px]">
-        <VideoOff className="h-4 w-4 text-[#F59E0B]" />
-        <span className="text-[10px] text-white/80 leading-tight">Camera blocked — alerts still sent</span>
-      </div>
-    );
-  }
+
   return (
     <div className="relative rounded-xl overflow-hidden w-[132px] h-[176px] bg-black border border-white/20 shadow-lg">
       <video ref={videoRef} autoPlay muted playsInline className={`w-full h-full object-cover ${cameraFacing === "user" ? "-scale-x-100" : ""}`} />
@@ -122,18 +136,16 @@ const RecordingPiP = () => {
         <span className="h-2 w-2 rounded-full bg-[#DC2626] animate-pulse" />
         <span className="text-[9px] font-bold text-white">REC</span>
       </span>
-      {(!recording || switching) && <span className="absolute inset-0 flex items-center justify-center bg-black/30"><Loader2 className="h-5 w-5 text-white animate-spin" /></span>}
-      {recording && (
-        <button
-          onClick={flip}
-          disabled={switching}
-          aria-label={cameraFacing === "user" ? "Switch to back camera" : "Switch to front camera"}
-          className="absolute bottom-1.5 right-1.5 h-9 w-9 rounded-full bg-black/60 text-white flex items-center justify-center"
-        >
-          <SwitchCamera className="h-4 w-4" />
-        </button>
-      )}
-      <span className="absolute bottom-2 left-1.5 text-[9px] font-semibold text-white/85 bg-black/50 rounded px-1">{cameraFacing === "user" ? "FRONT" : "BACK"}</span>
+      <span className="absolute top-1.5 right-1.5 text-[9px] font-bold text-white bg-black/60 rounded px-1.5 py-0.5">{cameraFacing === "user" ? "FRONT" : "BACK"}</span>
+      {busy && <span className="absolute inset-0 flex items-center justify-center bg-black/40"><Loader2 className="h-5 w-5 text-white animate-spin" /></span>}
+      <button
+        onClick={() => change()}
+        disabled={busy}
+        aria-label={cameraFacing === "user" ? "Switch to back camera" : "Switch to front camera"}
+        className="absolute bottom-1.5 left-1.5 right-1.5 h-9 rounded-full bg-black/65 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 disabled:opacity-50"
+      >
+        <SwitchCamera className="h-4 w-4" /> {cameraFacing === "user" ? "Back camera" : "Front camera"}
+      </button>
     </div>
   );
 };
