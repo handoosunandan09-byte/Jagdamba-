@@ -4,8 +4,9 @@ import { Menu, X, LogOut, ArrowLeft, Bell, BellOff, ChevronDown, ChevronRight, S
 import { adminApi, getAdminConfig, getAdminToken, adminSignOut, setAdminHint } from "../../../lib/adminAuth";
 import { SignIn, UsersPanel, PaymentsPanel, TeamPanel, DailyBars } from "../AdminScreen";
 import { NAV, ALL_ITEMS, findItem, canSee, landingFor } from "./nav";
-import { usePoll, useTick, dur, fmtTime, Chip, STATUS_TAG, enableSound, beep } from "./util";
+import { usePoll, useTick, dur, fmtTime, Chip, STATUS_TAG, enableSound, beep, exportCsv } from "./util";
 import { IncidentList, IncidentDetail, LiveOps, Freshness, Loading, ErrorBox } from "./Incidents";
+import Handover from "./Handover";
 
 // JAGDAMBA Integrated Safety Command & Control Centre: one web app, role-based menus.
 // Every screen is tagged LIVE DATA / PARTIAL / PLANNED so nobody mistakes a plan for a feature.
@@ -124,6 +125,7 @@ const ACTION_LABEL = {
   incident_acknowledge: "Acknowledged incident", incident_assign: "Assigned incident", incident_note: "Added note",
   incident_escalate: "Escalated incident", incident_priority: "Changed priority", incident_resolve: "Resolved incident",
   incident_close: "Closed incident", incident_reopen: "Reopened incident",
+  export: "Downloaded spreadsheet", handover: "Wrote shift handover",
 };
 const AuditLog = ({ view }) => {
   const [q, setQ] = useState("");
@@ -139,6 +141,10 @@ const AuditLog = ({ view }) => {
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by person, action or incident" aria-label="Search the log"
             className="w-full h-9 rounded-lg bg-[#0B1430] border border-[#78BEFF]/20 pl-8 pr-2 text-[13px] text-[#EEF4FF]" />
         </label>
+        <button disabled={!rows.length} title="Download as a spreadsheet (opens in Excel)"
+          onClick={() => exportCsv(view === "data_access" ? "jagdamba-data-access" : "jagdamba-activity-log", ["When", "Who", "What", "Target", "Details"],
+            rows.map((e) => [fmtTime(e.at), e.actor, ACTION_LABEL[e.action] || e.action, e.target, e.detail?.text || (e.detail?.rows != null ? `${e.detail.rows} rows` : "")]), `audit:${view || "all"}`)}
+          className="h-9 px-3 rounded-lg bg-white/5 border border-[#78BEFF]/20 text-[12px] font-semibold text-[#B4C2E6] disabled:opacity-40">Excel</button>
         <Freshness updatedAt={updatedAt} error={error} />
       </div>
       <div className="overflow-x-auto rounded-xl border border-[#78BEFF]/15">
@@ -189,7 +195,8 @@ const Screen = ({ item, me, go, openIncident }) => {
   switch (item.screen) {
     case "dashboard": return <Dashboard me={me} go={go} />;
     case "liveops": return <LiveOps onOpen={openIncident} />;
-    case "incidents": return <IncidentList key={`${item.view}-${item.reason || ""}`} view={item.view} reason={item.reason} onOpen={openIncident} />;
+    case "incidents": return <IncidentList key={`${item.view}-${item.reason || ""}`} view={item.view} reason={item.reason} onOpen={openIncident} title={item.label} />;
+    case "handover": return <Handover onOpen={openIncident} />;
     case "system": return <SystemHealth />;
     case "audit": return <AuditLog key={item.view || "all"} view={item.view} />;
     case "users":
@@ -213,7 +220,7 @@ const Sidebar = ({ me, current, go, counts, onClose }) => {
     return <span className={`ml-auto min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-bold flex items-center justify-center ${red ? "bg-[#DC2626] text-white" : "bg-white/10 text-[#B4C2E6]"}`}>{v}</span>;
   };
   return (
-    <nav aria-label="Console menu" className="h-full overflow-y-auto py-3">
+    <nav aria-label="Console menu" className="h-full overflow-y-auto py-3 console-scroll">
       {NAV.map((g) => {
         const items = g.items.filter((i) => canSee(i, me.sections));
         if (!items.length) return null;
@@ -305,7 +312,11 @@ const AdminConsole = ({ onExit }) => {
 
   // Incident counts for badges, new-SOS sound and tab title
   const hasIncidents = !!me?.sections.includes("incidents");
-  const { data: incData } = usePoll(hasIncidents ? "/admin/incidents?view=open&limit=1" : null, 10000, { enabled: hasIncidents && stage === "ready" });
+  const { data: incData, reload: reloadCounts } = usePoll(hasIncidents ? "/admin/incidents?view=open&limit=1" : null, 10000, { enabled: hasIncidents && stage === "ready" });
+  useEffect(() => {
+    window.addEventListener("jagdamba:incidents-changed", reloadCounts);
+    return () => window.removeEventListener("jagdamba:incidents-changed", reloadCounts);
+  }, [reloadCounts]);
   const counts = incData?.counts;
   const lastNew = useRef(null);
   useEffect(() => {

@@ -1,13 +1,16 @@
 import React, { useEffect, useRef, useState } from "react";
 import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
-import { X, Phone, MapPin, Navigation, Loader2, Radio, CheckCircle2, UserPlus, ArrowUpCircle, RotateCcw, MessageSquarePlus, ShieldCheck, BatteryMedium } from "lucide-react";
+import { Search, Download, X, Phone, MapPin, Navigation, Loader2, Radio, CheckCircle2, UserPlus, ArrowUpCircle, RotateCcw, MessageSquarePlus, ShieldCheck, BatteryMedium } from "lucide-react";
 import { toast } from "sonner";
 import { adminApi } from "../../../lib/adminAuth";
-import { usePoll, useTick, dur, fmtTime, sinceText, Chip, PRIORITY_STYLE, STATUS_STYLE } from "./util";
+import { usePoll, useTick, dur, fmtTime, sinceText, Chip, PRIORITY_STYLE, STATUS_STYLE, useNarrow, exportCsv } from "./util";
 
-const STYLE_URL = process.env.REACT_APP_MAP_STYLE_URL || "https://tiles.openfreemap.org/styles/liberty";
+import { MAP_STYLE_URL as STYLE_URL, applyNightTheme } from "../../../lib/mapTheme";
 const PRIO_HEX = { P0: "#FF4D4F", P1: "#F97316", P2: "#F59E0B", P3: "#3A8FE0", P4: "#7484AE" };
+
+// Where the SOS was pressed, when not inside the app itself
+const SOURCE_LABEL = { notification: "from the notification bar", orb: "from the floating orb", widget: "from the home-screen widget" };
 
 export const PriorityChip = ({ p }) => <Chip cls={PRIORITY_STYLE[p] || PRIORITY_STYLE.P4} title={`Priority ${p}`}>{p}</Chip>;
 export const StatusChip = ({ s }) => {
@@ -26,21 +29,49 @@ const LocCell = ({ i }) => {
 };
 
 // ---------- incident table ----------
-export const IncidentList = ({ view = "open", reason, onOpen, compact = false }) => {
+export const IncidentList = ({ view = "open", reason, onOpen, compact: compactProp = false, title = "incidents" }) => {
   const path = `/admin/incidents?view=${encodeURIComponent(view)}${reason ? `&reason=${reason}` : ""}`;
-  const { data, error, updatedAt } = usePoll(path, 10000);
+  const { data, error, updatedAt, reload } = usePoll(path, 10000);
+  const [q, setQ] = useState("");
+  useEffect(() => {
+    window.addEventListener("jagdamba:incidents-changed", reload);
+    return () => window.removeEventListener("jagdamba:incidents-changed", reload);
+  }, [reload]);
+  const narrow = useNarrow();
+  const compact = compactProp || narrow;
   useTick(1000);
-  const rows = data?.incidents || [];
+  const all = data?.incidents || [];
+  const needle = q.trim().toLowerCase();
+  const rows = !needle ? all : all.filter((i) =>
+    [i.ref, i.name, i.area, i.assigned_to, i.reason_label, i.status, i.priority].some((v) => v && String(v).toLowerCase().includes(needle)));
   if (!data && !error) return <Loading />;
   if (error && !data) return <ErrorBox e={error} />;
+  const download = () => exportCsv(`jagdamba-${title.replace(/\s+/g, "-").toLowerCase()}`,
+    ["Ref", "Priority", "Status", "Type", "Person", "Area", "Raised", "Acknowledged by", "Assigned to", "Has location", "Contacts messaged"],
+    rows.map((i) => [i.ref, i.priority, STATUS_STYLE[i.status]?.label || i.status, i.reason_label, i.name, i.area || "", fmtTime(i.created_at),
+      i.acknowledged_by || "", i.assigned_to || "", i.has_location ? "Yes" : "No", i.contacts_total ? `${i.contacts_alerted}/${i.contacts_total}` : "None saved"]),
+    `incidents:${view}`);
   return (
     <div className="space-y-2">
+      {!compactProp && (
+        <div className="flex items-center gap-2 flex-wrap">
+          <label className="relative flex-1 min-w-[200px] max-w-sm">
+            <Search className="h-4 w-4 absolute left-2.5 top-2.5 text-[#7484AE]" />
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name, ref, area, assignee" aria-label="Search incidents"
+              className="w-full h-9 rounded-lg bg-[#0B1430] border border-[#78BEFF]/20 pl-8 pr-2 text-[13px] text-[#EEF4FF]" />
+          </label>
+          <button onClick={download} disabled={!rows.length} title="Download as a spreadsheet (opens in Excel). The download is logged."
+            className="h-9 px-3 rounded-lg bg-white/5 border border-[#78BEFF]/20 text-[12px] font-semibold text-[#B4C2E6] inline-flex items-center gap-1.5 disabled:opacity-40">
+            <Download className="h-4 w-4" /> Excel
+          </button>
+        </div>
+      )}
       <div className="flex items-center justify-between text-[12px] text-[#93A3CC]">
-        <span>{rows.length} incident{rows.length !== 1 ? "s" : ""}{data.counts && !compact && ` · ${data.counts.open} open · ${data.counts.unacknowledged} unacknowledged`}</span>
+        <span>{rows.length}{needle ? ` of ${all.length}` : ""} incident{rows.length !== 1 ? "s" : ""}{data.counts && !compact && ` · ${data.counts.open} open · ${data.counts.unacknowledged} unacknowledged`}</span>
         <Freshness updatedAt={updatedAt} error={error} />
       </div>
       {rows.length === 0 ? (
-        <div className="rounded-xl border border-[#78BEFF]/15 bg-[#0B1430] p-8 text-center text-[14px] text-[#93A3CC]">No incidents here right now.</div>
+        <div className="rounded-xl border border-[#78BEFF]/15 bg-[#0B1430] p-8 text-center text-[14px] text-[#93A3CC]">{needle ? "Nothing matches your search." : "No incidents here right now."}</div>
       ) : compact ? (
         <ul className="space-y-2">
           {rows.map((i) => (
@@ -97,6 +128,7 @@ const IncidentMap = ({ d }) => {
     const line = { type: "Feature", geometry: { type: "LineString", coordinates: (d.trail || []).map((p) => [p.lng, p.lat]) } };
     if (!map.current) {
       map.current = new maplibregl.Map({ container: el.current, style: STYLE_URL, center: ll, zoom: 15.5, attributionControl: { compact: true } });
+      applyNightTheme(map.current);
       map.current.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
       const t = setTimeout(() => { if (!map.current?.isStyleLoaded()) setFailed(true); }, 12000);
       map.current.on("load", () => {
@@ -147,6 +179,7 @@ export const IncidentDetail = ({ id, onClose }) => {
     try {
       await adminApi(`/admin/incidents/${id}/action`, { method: "POST", body: { action, ...extra } });
       await reload();
+      window.dispatchEvent(new Event("jagdamba:incidents-changed")); // refresh badges and lists now
       return true;
     } catch (e) { toast.error(e.message); return false; } finally { setBusy(null); }
   };
@@ -167,7 +200,7 @@ export const IncidentDetail = ({ id, onClose }) => {
           <div className="p-4 space-y-4">
             <section>
               <h3 className="text-[20px] font-extrabold text-[#EEF4FF]">{d.name}</h3>
-              <p className="text-[13px] text-[#B4C2E6]">{d.reason_label} · raised {fmtTime(d.created_at)} ({dur(d.age_s)} ago)</p>
+              <p className="text-[13px] text-[#B4C2E6]">{d.reason_label}{SOURCE_LABEL[d.source] ? ` · ${SOURCE_LABEL[d.source]}` : ""} · raised {fmtTime(d.created_at)} ({dur(d.age_s)} ago)</p>
               <div className="flex flex-wrap gap-2 mt-3">
                 {d.phone ? (
                   <a href={`tel:${d.phone}`} className="h-10 px-4 rounded-xl bg-[#DC2626] text-white text-[14px] font-bold inline-flex items-center gap-2"><Phone className="h-4 w-4" /> Call {d.phone}</a>
@@ -278,6 +311,7 @@ export const LiveOps = ({ onOpen }) => {
   useEffect(() => {
     if (!el.current || map.current) return;
     map.current = new maplibregl.Map({ container: el.current, style: STYLE_URL, center: [78.9, 21.5], zoom: 4, attributionControl: { compact: true } });
+    applyNightTheme(map.current);
     map.current.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     const t = setTimeout(() => { if (!map.current?.isStyleLoaded()) setFailed(true); }, 12000);
     map.current.on("load", () => { clearTimeout(t); setFailed(false); });

@@ -4,6 +4,7 @@ import { Toaster } from "sonner";
 import Header from "./components/Header";
 import BottomNav from "./components/BottomNav";
 import HomeScreen from "./components/HomeScreen";
+import GuardBridge from "./components/GuardBridge";
 const TalkScreen = lazy(() => import("./components/TalkScreen"));
 const SafetyModeScreen = lazy(() => import("./components/SafetyModeScreen"));
 const NearbyScreen = lazy(() => import("./components/NearbyScreen"));
@@ -158,6 +159,9 @@ function AppShell() {
 
           {/* Siri-style Voice SOS orb (visible whenever Voice SOS is on) */}
           <VoiceOrb />
+
+          {/* Android: widget SOS + keeps "protection when closed" running */}
+          <GuardBridge />
 
           {/* Guardian City 3D map — full-bleed overlay, lazily mounted */}
           {screen === "guardianmap" && (

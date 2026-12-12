@@ -136,3 +136,18 @@ saving recordings to Downloads. All of these need native Android code, which com
 | Phone not listed in Android Studio | Use a data cable (not charge-only), then re-tap Allow on the phone |
 | App says "Can't reach Jagdamba servers" while online | The free Render server may be asleep. Wait about 60 seconds and tap Try again. If you set `CORS_ORIGINS` on Render, add `https://localhost` to it. |
 | Gradle error mentioning Java | Android Studio → Settings → Build Tools → Gradle → Gradle JDK → choose **jbr-21** |
+
+## SOS when the app is closed (added in 1.1.0)
+
+Home screen → **SOS when the app is closed** switch. It needs location and notification permission.
+
+- **Notification bar**: a permanent "Jagdamba protection is on" notification with an **SOS** button.
+  SOS gives 5 seconds to cancel, then alerts the command centre and shares live location every
+  15 seconds until **I'm safe** is pressed (max 24 hours). Works with the app closed.
+- **Floating orb** (optional): needs "Display over other apps". Tap = open Jagdamba, hold 1.2 s = SOS, drag to move.
+- **Home-screen widget**: "Jagdamba SOS". With protection on it starts the native SOS countdown;
+  with protection off it opens Jagdamba straight into the SOS countdown.
+- Native code: `android/app/src/main/java/com/jagdamba/safety/` (GuardService, GuardPlugin, SosWidget).
+- Not yet: voice "Bachao" while the app is closed (needs a microphone foreground service and a
+  Play Store declaration), restarting protection after the phone reboots (Android blocks location
+  services from starting at boot; it restarts the next time Jagdamba is opened).

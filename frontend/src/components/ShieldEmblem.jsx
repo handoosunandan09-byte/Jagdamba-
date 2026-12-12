@@ -1,29 +1,34 @@
 import React, { useId } from "react";
 import { Check } from "lucide-react";
 
-// Holographic glass shield with a hexagon grid, gold yantra and a saffron bindu.
+// Jagdamba logo: navy shield, saffron rim, lotus and a bindu of light (same as the app icon).
 const ShieldEmblem = ({ size = 150, check = false, className = "" }) => {
   const id = useId().replace(/:/g, "");
   const h = (size * 232) / 200;
   return (
     <div className={`relative ${className}`} style={{ width: size, height: h }}>
-      <svg viewBox="0 0 200 232" width={size} height={h} role="img" aria-label="Jagdamba shield">
+      <svg viewBox="0 0 200 232" width={size} height={h} role="img" aria-label="Jagdamba shield" style={{ filter: "drop-shadow(0 0 18px rgba(255,153,51,0.35))" }}>
         <defs>
-          <linearGradient id={`g${id}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#BFE9FF" stopOpacity="0.35" /><stop offset="1" stopColor="#3D7BFF" stopOpacity="0.08" /></linearGradient>
-          <linearGradient id={`e${id}`} x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#FFFFFF" /><stop offset="0.5" stopColor="#56E6FF" /><stop offset="1" stopColor="#3D7BFF" /></linearGradient>
-          <pattern id={`h${id}`} width="17.32" height="30" patternUnits="userSpaceOnUse"><path d="M8.66 0 L17.32 5 L17.32 15 L8.66 20 L0 15 L0 5 Z M8.66 20 L8.66 30" fill="none" stroke="#56E6FF" strokeOpacity="0.28" strokeWidth="0.7" /></pattern>
-          <clipPath id={`c${id}`}><path d="M100 10 L180 38 C180 122 158 182 100 222 C42 182 20 122 20 38 Z" /></clipPath>
-          <radialGradient id={`r${id}`}><stop offset="0" stopColor="#FFFFFF" /><stop offset="0.3" stopColor="#FFB45E" /><stop offset="1" stopColor="#FF9933" stopOpacity="0" /></radialGradient>
+          <linearGradient id={`f${id}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#16295C" /><stop offset="1" stopColor="#070E26" /></linearGradient>
+          <linearGradient id={`r${id}`} x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#FFE3A3" /><stop offset="0.45" stopColor="#FFB547" /><stop offset="1" stopColor="#FF7A2F" /></linearGradient>
+          <linearGradient id={`p${id}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#FFD27A" /><stop offset="1" stopColor="#FF6A3D" /></linearGradient>
+          <linearGradient id={`q${id}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#FFB15C" /><stop offset="1" stopColor="#E5483C" /></linearGradient>
+          <radialGradient id={`g${id}`}><stop offset="0" stopColor="#FFFFFF" /><stop offset="0.35" stopColor="#FFE0A0" /><stop offset="1" stopColor="#FF9933" stopOpacity="0" /></radialGradient>
+          <linearGradient id={`s${id}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#FFFFFF" stopOpacity="0.22" /><stop offset="1" stopColor="#FFFFFF" stopOpacity="0" /></linearGradient>
         </defs>
-        <path d="M100 10 L180 38 C180 122 158 182 100 222 C42 182 20 122 20 38 Z" fill={`url(#g${id})`} stroke={`url(#e${id})`} strokeWidth="2.4" style={{ filter: "drop-shadow(0 0 14px rgba(86,230,255,0.55))" }} />
-        <rect width="200" height="232" fill={`url(#h${id})`} clipPath={`url(#c${id})`} />
-        <path d="M100 22 L168 46 C168 118 149 170 100 206 C51 170 32 118 32 46 Z" fill="none" stroke="#BFE9FF" strokeOpacity="0.35" strokeWidth="1" />
-        <circle cx="100" cy="108" r="54" fill="#02050F" fillOpacity="0.55" stroke="#56E6FF" strokeWidth="1.4" />
-        <circle cx="100" cy="108" r="47" fill="none" stroke="#F4C26B" strokeOpacity="0.55" strokeWidth="0.8" strokeDasharray="2 4" />
-        <path d="M100 72 L131.2 126 L68.8 126 Z" fill="none" stroke="#F4C26B" strokeWidth="1.2" strokeLinejoin="round" />
-        <path d="M100 144 L68.8 90 L131.2 90 Z" fill="none" stroke="#F4C26B" strokeOpacity="0.7" strokeWidth="1.2" strokeLinejoin="round" />
-        <circle cx="100" cy="108" r="18" fill={`url(#r${id})`} />
-        <circle cx="100" cy="108" r="3" fill="#FFFFFF" />
+        {/* Shield with a lotus (purity, strength) and a bindu of light */}
+        <path d="M100 8 L184 36 C186 124 160 186 100 224 C40 186 14 124 16 36 Z" fill={`url(#f${id})`} stroke={`url(#r${id})`} strokeWidth="9" strokeLinejoin="round" />
+        <path d="M100 22 L170 45 C170 70 168 90 163 104 C130 92 70 92 37 104 C32 90 30 70 30 45 Z" fill={`url(#s${id})`} />
+        <circle cx="100" cy="74" r="20" fill={`url(#g${id})`} />
+        <circle cx="100" cy="74" r="6.5" fill="#FFFFFF" />
+        <g transform="translate(100 168)">
+          <path d="M0 0 C-30 -8 -58 -26 -62 -52 C-36 -50 -12 -36 0 0 Z" fill={`url(#q${id})`} />
+          <path d="M0 0 C30 -8 58 -26 62 -52 C36 -50 12 -36 0 0 Z" fill={`url(#q${id})`} />
+          <path d="M0 0 C-22 -14 -36 -44 -30 -72 C-12 -60 -2 -36 0 0 Z" fill={`url(#p${id})`} />
+          <path d="M0 0 C22 -14 36 -44 30 -72 C12 -60 2 -36 0 0 Z" fill={`url(#p${id})`} />
+          <path d="M0 0 C-14 -22 -16 -58 0 -86 C16 -58 14 -22 0 0 Z" fill={`url(#p${id})`} />
+          <path d="M-58 6 C-30 16 30 16 58 6" fill="none" stroke={`url(#r${id})`} strokeWidth="5" strokeLinecap="round" />
+        </g>
       </svg>
       {check && (
         <span className="absolute right-[3%] bottom-[8%] h-[30%] w-[30%] max-h-[46px] max-w-[46px] rounded-full flex items-center justify-center bg-gradient-to-br from-[#56E6FF] to-[#3D7BFF] shadow-[0_0_0_4px_#0E1B44,0_0_20px_rgba(86,230,255,0.6)]">

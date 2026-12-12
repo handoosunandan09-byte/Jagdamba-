@@ -100,3 +100,36 @@ export const beep = () => {
     });
   } catch (e) { /* noop */ }
 };
+
+// True on phone-width screens (tables switch to cards)
+export const useNarrow = (px = 767) => {
+  const q = `(max-width: ${px}px)`;
+  const [narrow, setNarrow] = useState(() => (typeof window !== "undefined" && window.matchMedia ? window.matchMedia(q).matches : false));
+  useEffect(() => {
+    if (!window.matchMedia) return undefined;
+    const m = window.matchMedia(q);
+    const on = () => setNarrow(m.matches);
+    m.addEventListener ? m.addEventListener("change", on) : m.addListener(on);
+    return () => { m.removeEventListener ? m.removeEventListener("change", on) : m.removeListener(on); };
+  }, [q]);
+  return narrow;
+};
+
+// Excel-friendly CSV download (UTF-8 BOM so Hindi names and ₹ show correctly in Excel).
+// Every export is written to the audit log first, because it can contain personal data.
+export async function exportCsv(name, headers, rows, what) {
+  try { await adminApi("/admin/export-log", { method: "POST", body: { what, rows: rows.length } }); } catch (e) { /* still allow the download */ }
+  const cell = (v) => {
+    const s = v == null ? "" : String(v);
+    // Stop spreadsheet formulas sneaking in through names or notes
+    const safe = /^[=+\-@]/.test(s) ? `'${s}` : s;
+    return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  };
+  const csv = "﻿" + [headers, ...rows].map((r) => r.map(cell).join(",")).join("\r\n");
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${name}-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}

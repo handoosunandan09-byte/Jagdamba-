@@ -72,7 +72,7 @@
     "test": "craco test",
     "android:sync": "craco build && cap sync android",
     "android:open": "cap open android",
-    "android:assets": "capacitor-assets generate --android --iconBackgroundColor #02050F --iconBackgroundColorDark #02050F --splashBackgroundColor #02050F --splashBackgroundColorDark #02050F"
+    "android:assets": "capacitor-assets generate --android --iconBackgroundColor \"#02050F\" --iconBackgroundColorDark \"#02050F\" --splashBackgroundColor \"#02050F\" --splashBackgroundColorDark \"#02050F\""
   },
   "resolutions": {
     "react-router": "7.18.4",
