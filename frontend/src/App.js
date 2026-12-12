@@ -21,7 +21,7 @@ import { UserProvider, useUser } from "./context/UserContext";
 import OnboardingScreen from "./components/OnboardingScreen";
 import { permsDone } from "./lib/perms";
 import { sessionUnlocked } from "./lib/biometric";
-import BiometricGate from "./components/BiometricGate";
+import LaunchScreen from "./components/LaunchScreen";
 const FingerprintSetup = lazy(() => import("./components/FingerprintSetup"));
 const PermissionsScreen = lazy(() => import("./components/PermissionsScreen"));
 import { VoiceGuardProvider } from "./context/VoiceGuardContext";
@@ -41,8 +41,9 @@ function AppShell() {
   const wantsAdmin = typeof window !== "undefined" && window.location.pathname.replace(/\/+$/, "") === "/admin";
   const [screen, setScreen] = useState(() => (permsDone() ? (wantsAdmin ? "admin" : "home") : "permissions"));
   const [screenProps, setScreenProps] = useState({});
-  // Holo Shield entry screen: shown once per app session (fingerprint unlock when enrolled)
-  const [locked, setLocked] = useState(() => permsDone() && !sessionUnlocked());
+  // Launch / welcome screen: once per app session (3 s emblem intro, optional sign-in, fingerprint lock).
+  // SOS and Call 112 stay on it the whole time.
+  const [launching, setLaunching] = useState(() => !sessionUnlocked());
 
   const navigate = (next, props = {}) => {
     setScreenProps(props);
@@ -102,13 +103,14 @@ function AppShell() {
   if (profileStatus !== "ready") {
     return (
       <div className="App min-h-screen w-full flex items-center justify-center bg-[#010309] sm:py-6">
-        <div className="relative w-full sm:max-w-[440px] h-screen sm:h-[900px] sm:rounded-[2.2rem] sm:border sm:border-[#78BEFF]/20 overflow-hidden saathi-shell">
+        <div className="relative w-full sm:max-w-[440px] h-screen sm:h-[min(900px,calc(100vh-48px))] sm:rounded-[2.2rem] sm:border sm:border-[#78BEFF]/20 overflow-hidden saathi-shell">
           {profileStatus === "loading" && (
             <div className="h-full flex items-center justify-center">
               <div className="h-10 w-10 rounded-full border-4 border-[#56E6FF]/25 border-t-[#56E6FF] animate-spin" />
             </div>
           )}
           {profileStatus === "missing" && <OnboardingScreen />}
+          {launching && <LaunchScreen onDone={() => setLaunching(false)} onSignedIn={reloadProfile} />}
           {profileStatus === "error" && (
             <div className="h-full flex flex-col items-center justify-center px-8 text-center">
               <p className="text-[17px] font-bold text-[#EEF4FF]">Can&apos;t reach Jagdamba servers</p>
@@ -138,7 +140,7 @@ function AppShell() {
       <VoiceGuardProvider paused={screen === "talk"}>
       <div className="App min-h-screen w-full flex items-center justify-center bg-[#010309] sm:py-6">
         {/* Mobile frame */}
-        <div className="relative w-full sm:max-w-[440px] h-screen sm:h-[900px] sm:rounded-[2.2rem] sm:border sm:border-[#78BEFF]/20 overflow-hidden saathi-shell sm:shadow-[0_30px_80px_-30px_rgba(61,123,255,0.45)]">
+        <div className="relative w-full sm:max-w-[440px] h-screen sm:h-[min(900px,calc(100vh-48px))] sm:rounded-[2.2rem] sm:border sm:border-[#78BEFF]/20 overflow-hidden saathi-shell sm:shadow-[0_30px_80px_-30px_rgba(61,123,255,0.45)]">
           <div className="flex flex-col h-full">
             {showChrome && <Header onProfile={() => navigate("profile")} />}
             <main className={`flex-1 overflow-y-auto no-scrollbar ${showChrome ? "pb-28" : ""}`}>
@@ -177,8 +179,8 @@ function AppShell() {
             </div>
           )}
 
-          {/* Fingerprint / welcome entry (Voice SOS keeps listening underneath) */}
-          {locked && <BiometricGate onDone={() => setLocked(false)} />}
+          {/* Launch / welcome screen (Voice SOS keeps listening underneath; SOS button on it) */}
+          {launching && <LaunchScreen onDone={() => setLaunching(false)} onSignedIn={reloadProfile} />}
 
           {/* Emergency crisis-mode overlay (highest priority) */}
           <EmergencyOverlay />

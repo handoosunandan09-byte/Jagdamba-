@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { MapPin, Mic, Camera, Bell, Activity, Check, X, Loader2, ShieldCheck, ChevronLeft } from "lucide-react";
+import { MapPin, Mic, Camera, Bell, Activity, Check, X, Loader2, ChevronLeft } from "lucide-react";
+import FlatEmblem from "./brand/FlatEmblem";
 import { useUser } from "../context/UserContext";
 import { markPermsDone as markDone } from "../lib/perms";
 
@@ -113,9 +114,7 @@ const PermissionsScreen = ({ onDone, onBack }) => {
         </div>
       )}
       <div className="flex-1 overflow-y-auto no-scrollbar px-6 py-6 float-up">
-        <span className="h-14 w-14 rounded-2xl bg-[#56E6FF]/10 flex items-center justify-center mb-4">
-          <ShieldCheck className="h-7 w-7 text-[#56E6FF]" strokeWidth={2.4} />
-        </span>
+        <FlatEmblem size={56} className="mb-4" />
         <h2 className="text-[24px] font-extrabold tracking-tight text-[#EEF4FF]">Give Jagdamba access</h2>
         <p className="text-[13.5px] text-[#93A3CC] mt-1.5">
           Allow these now so nothing stops an alert in an emergency. Your browser will ask you to confirm each one.

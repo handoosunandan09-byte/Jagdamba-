@@ -90,20 +90,21 @@ const loadGsi = () => {
 };
 
 // Website: draws Google's button into `el`; calls onToken(idToken) after sign-in.
-export async function renderWebSignIn(el, clientId, onToken) {
+// `store: false` is used by the citizen "Continue with Google" (no admin token is kept).
+export async function renderWebSignIn(el, clientId, onToken, { store = true, text = "signin_with", width } = {}) {
   const gsi = await loadGsi();
   gsi.initialize({
     client_id: clientId,
-    callback: (resp) => { setAdminToken(resp.credential); onToken(resp.credential); },
+    callback: (resp) => { if (store) setAdminToken(resp.credential); onToken(resp.credential); },
     use_fedcm_for_prompt: true,
   });
   el.replaceChildren();
-  gsi.renderButton(el, { theme: "filled_black", size: "large", text: "signin_with", shape: "pill" });
+  gsi.renderButton(el, { theme: "filled_black", size: "large", text, shape: "pill", ...(width ? { width } : {}) });
 }
 
 // Android app: opens the phone's Google account picker.
 let nativeReady = null;
-export async function nativeSignIn(clientId) {
+export async function nativeSignIn(clientId, { store = true } = {}) {
   const { SocialLogin } = await import("@capgo/capacitor-social-login");
   if (!nativeReady) {
     nativeReady = SocialLogin.initialize({
@@ -114,7 +115,7 @@ export async function nativeSignIn(clientId) {
   const res = await SocialLogin.login({ provider: "google", options: {} });
   const idToken = res?.result?.idToken;
   if (!idToken) throw new Error("Google didn't return a sign-in. Please try again.");
-  setAdminToken(idToken);
+  if (store) setAdminToken(idToken);
   return idToken;
 }
 

@@ -151,3 +151,32 @@ input::placeholder, textarea::placeholder { color: #6F7FA8; }
 .console-scroll::-webkit-scrollbar-track { background: transparent; }
 .console-scroll::-webkit-scrollbar-thumb { background: rgba(120, 190, 255, 0.22); border-radius: 8px; }
 .console-scroll::-webkit-scrollbar-thumb:hover { background: rgba(120, 190, 255, 0.4); }
+
+/* ---- Jagdamba animated logo (CSS 3D medallion) ---- */
+.jg-wrap { --jg-size: 300px; container-type: size; }
+@supports (width: 1cqw) { .jg-wrap { --jg-size: 100cqw; } }
+.jg-stage { perspective: 1100px; }
+.jg-spin { transform-style: preserve-3d; animation: jg-turn 10s linear infinite; will-change: transform; }
+/* eases into the turn: quadratic ease-in to 25.2deg in 1.4 s ends at exactly 36deg/s, the idle speed */
+.jg-spin-delayed { animation: jg-turn-in 1.4s cubic-bezier(.11,0,.5,0) 1.6s both, jg-turn-on 10s linear 3s infinite; }
+.jg-face { backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+.jg-back { transform: translateZ(calc(var(--jg-size) * var(--jg-depth) * -1)) rotateY(180deg); }
+.jg-slice { filter: brightness(.42) sepia(.55) saturate(1.6) hue-rotate(-12deg); }
+.jg-glow { background: radial-gradient(circle, rgba(255,196,110,.42) 0%, rgba(215,45,131,.22) 38%, transparent 68%); opacity: .55; }
+.jg-sweep {
+  -webkit-mask-size: contain; mask-size: contain; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
+  background: linear-gradient(105deg, transparent 38%, rgba(255, 232, 170, 0.6) 50%, transparent 62%);
+  background-size: 300% 100%; background-position: 120% 0; mix-blend-mode: screen; animation: jg-sweep 5s ease-in-out 2.2s infinite;
+}
+/* Intro: out of darkness -> golden glow -> lotus glow -> reveal */
+.jg-intro .jg-stage { animation: jg-reveal 1.5s cubic-bezier(.2,.7,.2,1) .15s both; }
+.jg-intro .jg-glow { animation: jg-glow-in 2.2s ease-out both; }
+@keyframes jg-turn { from { transform: rotateY(0deg); } to { transform: rotateY(360deg); } }
+@keyframes jg-turn-in { from { transform: rotateY(0deg); } to { transform: rotateY(25.2deg); } }
+@keyframes jg-turn-on { from { transform: rotateY(25.2deg); } to { transform: rotateY(385.2deg); } }
+@keyframes jg-reveal { 0% { opacity: 0; transform: scale(.84); filter: brightness(0) drop-shadow(0 0 0 rgba(217,164,65,0)); }
+  45% { opacity: 1; filter: brightness(.55) drop-shadow(0 0 18px rgba(215,45,131,.55)); }
+  100% { opacity: 1; transform: scale(1); filter: brightness(1) drop-shadow(0 0 0 rgba(217,164,65,0)); } }
+@keyframes jg-glow-in { 0% { opacity: 0; transform: scale(.6); } 40% { opacity: .95; } 100% { opacity: .55; transform: scale(1); } }
+@keyframes jg-sweep { 0%, 50% { background-position: 120% 0; } 100% { background-position: -20% 0; } }
+@media (prefers-reduced-motion: reduce) { .jg-spin, .jg-spin-delayed, .jg-sweep, .jg-intro .jg-stage, .jg-intro .jg-glow { animation: none !important; opacity: 1; } }

@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { ShieldCheck, Loader2, ChevronLeft } from "lucide-react";
+import { Loader2, ChevronLeft } from "lucide-react";
+import FlatEmblem from "./brand/FlatEmblem";
 import { toast } from "sonner";
 import { useUser } from "../context/UserContext";
 
@@ -39,9 +40,7 @@ const OnboardingScreen = ({ onDone, onBack }) => {
         </div>
       )}
       <form onSubmit={save} className="flex-1 flex flex-col justify-center px-7 py-6 overflow-y-auto no-scrollbar float-up">
-        <span className="h-14 w-14 rounded-2xl bg-[#56E6FF]/10 flex items-center justify-center mb-5">
-          <ShieldCheck className="h-7 w-7 text-[#56E6FF]" strokeWidth={2.4} />
-        </span>
+        <FlatEmblem size={72} className="mb-4" />
         <h2 className="text-[26px] font-extrabold tracking-tight text-[#EEF4FF]">
           {editing ? "Edit your profile" : "Welcome to Jagdamba"}
         </h2>

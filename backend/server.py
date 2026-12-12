@@ -631,7 +631,8 @@ def _initials(name: str) -> str:
 
 async def get_profile_doc(did: str) -> Optional[dict]:
     # Internal fields stay on the server
-    return await db.profiles.find_one({"device_id": did}, {"_id": 0, "last_seen": 0, "created_at": 0, "region": 0, "region_at": 0})
+    return await db.profiles.find_one({"device_id": did}, {"_id": 0, "last_seen": 0, "created_at": 0, "region": 0, "region_at": 0,
+                                                          "account_sub": 0, "account_email": 0})
 
 
 # ----------------- Routes: core -----------------
@@ -1261,6 +1262,80 @@ async def require_admin(request: Request, section: Optional[str] = None) -> dict
     if section and section not in me["sections"]:
         raise HTTPException(status_code=403, detail="You don't have access to this section")
     return me
+
+
+# ---------- Citizen accounts: optional "Continue with Google" ----------
+# Never required: SOS and every safety feature work without an account. Signing in links this
+# phone to a Google account so the profile and trusted contacts come back on a new phone.
+USER_GOOGLE_CLIENT_ID = os.environ.get('GOOGLE_CLIENT_ID', '').strip() or ADMIN_GOOGLE_CLIENT_ID
+
+
+class GoogleSignIn(BaseModel):
+    credential: str = Field(..., min_length=20, max_length=4096)
+
+
+@api_router.get("/auth/config")
+async def auth_config():
+    return {"enabled": HAS_GOOGLE_AUTH and bool(USER_GOOGLE_CLIENT_ID), "google_client_id": USER_GOOGLE_CLIENT_ID or None}
+
+
+@api_router.post("/auth/google")
+async def auth_google(payload: GoogleSignIn, request: Request):
+    did = device_id(request)
+    rate_limit(request, "auth", per_device=(10, 600), per_ip=(60, 600))
+    if not (HAS_GOOGLE_AUTH and USER_GOOGLE_CLIENT_ID):
+        raise HTTPException(status_code=503, detail="Google sign-in isn't switched on yet")
+    try:
+        info = await asyncio.to_thread(g_id_token.verify_oauth2_token, payload.credential, _g_request, USER_GOOGLE_CLIENT_ID)
+    except Exception:
+        raise HTTPException(status_code=401, detail="Google sign-in could not be verified. Please try again.")
+    if not info.get("email_verified") or not info.get("sub"):
+        raise HTTPException(status_code=401, detail="Please use a Google account with a verified email")
+    sub, email = str(info["sub"]), str(info.get("email", "")).lower()
+    gname = (info.get("name") or "").strip()[:80]
+    now = datetime.now(timezone.utc)
+    await db.accounts.update_one(
+        {"sub": sub},
+        {"$set": {"email": email, "name": gname, "last_login": now, "last_device": did},
+         "$setOnInsert": {"created_at": now}, "$addToSet": {"devices": did}},
+        upsert=True,
+    )
+
+    restored, created, contacts_restored = False, False, 0
+    if not await db.profiles.find_one({"device_id": did}):
+        prev = await db.profiles.find({"account_sub": sub, "device_id": {"$ne": did}}, {"_id": 0}) \
+            .sort("updated_at", -1).to_list(1)
+        doc = None
+        if prev:  # new phone: bring back name, phone and trusted contacts
+            p0 = prev[0]
+            doc = {"name": p0.get("name") or gname or "Jagdamba user", "phone": p0.get("phone")}
+            if await db.contacts.count_documents({"device_id": did}) == 0:
+                rows = await db.contacts.find({"device_id": p0["device_id"]}, {"_id": 0}).to_list(MAX_CONTACTS)
+                for c in rows:
+                    await db.contacts.insert_one({**c, "id": str(uuid.uuid4()), "device_id": did})
+                contacts_restored = len(rows)
+            restored = True
+        elif gname:  # first phone: Google's name saves typing it
+            doc = {"name": gname, "phone": None}
+            created = True
+        if doc:
+            await db.profiles.update_one(
+                {"device_id": did},
+                {"$set": {"device_id": did, "name": doc["name"], "phone": doc["phone"], "initials": _initials(doc["name"]),
+                          "updated_at": now, "last_seen": now},
+                 "$setOnInsert": {"created_at": now}},
+                upsert=True,
+            )
+    await db.profiles.update_one({"device_id": did}, {"$set": {"account_sub": sub, "account_email": email}})
+    return {"account": {"email": email, "name": gname}, "restored": restored, "profile_created": created,
+            "contacts_restored": contacts_restored}
+
+
+@api_router.post("/auth/signout")
+async def auth_signout(request: Request):
+    did = device_id(request)
+    await db.profiles.update_one({"device_id": did}, {"$unset": {"account_sub": "", "account_email": ""}})
+    return {"ok": True}
 
 
 @api_router.get("/admin/config")
@@ -1932,6 +2007,8 @@ async def ensure_indexes():
         await db.sos_events.create_index([("shared_at", -1)])
         await db.admin_audit.create_index([("at", -1)])
         await db.admin_handover.create_index([("at", -1)])
+        await db.accounts.create_index("sub", unique=True)
+        await db.profiles.create_index("account_sub", sparse=True)
     except Exception as e:
         logger.warning(f"Index setup skipped: {e}")
 

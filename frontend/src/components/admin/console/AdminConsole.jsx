@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Toaster } from "sonner";
-import { Menu, X, LogOut, ArrowLeft, Bell, BellOff, ChevronDown, ChevronRight, ShieldCheck, Loader2, Search } from "lucide-react";
+import { Menu, X, LogOut, ArrowLeft, Bell, BellOff, ChevronDown, ChevronRight, Loader2, Search } from "lucide-react";
+import FlatEmblem from "../../brand/FlatEmblem";
 import { adminApi, getAdminConfig, getAdminToken, adminSignOut, setAdminHint } from "../../../lib/adminAuth";
 import { SignIn, UsersPanel, PaymentsPanel, TeamPanel, DailyBars } from "../AdminScreen";
 import { NAV, ALL_ITEMS, findItem, canSee, landingFor } from "./nav";
@@ -348,7 +349,7 @@ const AdminConsole = ({ onExit }) => {
       <div className="min-h-screen bg-[#02050F] text-[#EEF4FF] flex flex-col">
         <header className="h-14 px-4 flex items-center gap-3 border-b border-[#78BEFF]/15">
           {onExit && <button onClick={onExit} aria-label="Back to app" className="h-9 w-9 rounded-full hover:bg-white/10 flex items-center justify-center"><ArrowLeft className="h-5 w-5" /></button>}
-          <ShieldCheck className="h-5 w-5 text-[#56E6FF]" />
+          <FlatEmblem size={26} simple />
           <span className="font-bold">Jagdamba Command Centre</span>
         </header>
         <main className="flex-1 flex items-start justify-center p-6">
@@ -370,7 +371,7 @@ const AdminConsole = ({ onExit }) => {
       {/* Top bar */}
       <header className="sticky top-0 z-40 h-14 px-3 lg:px-4 flex items-center gap-2 border-b border-[#78BEFF]/15 bg-[#02050F]/95 backdrop-blur">
         <button onClick={() => setNavOpen(true)} aria-label="Open menu" className="lg:hidden h-9 w-9 rounded-full hover:bg-white/10 flex items-center justify-center"><Menu className="h-5 w-5" /></button>
-        <ShieldCheck className="h-5 w-5 text-[#56E6FF] hidden sm:block" />
+        <FlatEmblem size={28} simple className="hidden sm:inline-block" />
         <span className="font-bold whitespace-nowrap hidden sm:inline">Jagdamba Command Centre</span>
         {counts?.new > 0 && (
           <button onClick={() => go("inc-unack")} className="ml-2 h-8 px-3 rounded-full bg-[#DC2626] text-white text-[12px] font-bold animate-pulse motion-reduce:animate-none whitespace-nowrap">

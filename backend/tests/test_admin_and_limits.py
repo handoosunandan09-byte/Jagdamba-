@@ -387,3 +387,40 @@ def test_sos_source_exports_logged_and_shift_handover(api):
     lst = api.get("/api/admin/handover", headers=auth("good")).json()
     assert lst["current"]["open"] == 2 and lst["handovers"][0]["text"].startswith("Kavya")
     assert any(e["action"] == "handover" for e in api.get("/api/admin/audit", headers=auth("good")).json()["entries"])
+
+
+def test_optional_google_account_creates_profile_and_restores_on_new_phone(api, monkeypatch):
+    monkeypatch.setattr(server, "USER_GOOGLE_CLIENT_ID", "test-client-id")
+    TOKENS["citizen"] = {"sub": "g-123", "email": "Asha@Example.com", "email_verified": True, "name": "Asha Rao"}
+    TOKENS["nosub"] = {"email": "x@example.com", "email_verified": True}
+    try:
+        assert api.get("/api/auth/config").json() == {"enabled": True, "google_client_id": "test-client-id"}
+        old = {"X-Device-Id": "phone-old"}
+        assert api.post("/api/auth/google", json={"credential": "x" * 30}, headers=old).status_code == 401  # bad token
+        assert api.post("/api/auth/google", json={"credential": "nosub" + "x" * 20}, headers=old).status_code == 401
+
+        # First phone, no profile yet: Google's name creates it (no typing needed)
+        r = api.post("/api/auth/google", json={"credential": "citizen"}, headers=old)
+        # TOKENS lookup is by exact token, so use a long-enough alias
+        assert r.status_code == 422  # too short for the model: shows validation works
+        TOKENS["citizen-token-long-enough-xx"] = TOKENS["citizen"]
+        r = api.post("/api/auth/google", json={"credential": "citizen-token-long-enough-xx"}, headers=old).json()
+        assert r["profile_created"] and not r["restored"] and r["account"]["email"] == "asha@example.com"
+        prof = api.get("/api/profile", headers=old).json()
+        assert prof["name"] == "Asha Rao" and "account_email" not in prof and "account_sub" not in prof  # private fields hidden
+        api.post("/api/contacts", json={"name": "Mum", "phone": "+919800000001"}, headers=old)
+        api.post("/api/contacts", json={"name": "Priya", "phone": "+919800000002"}, headers=old)
+
+        # New phone: sign in again -> profile and contacts come back
+        new = {"X-Device-Id": "phone-new"}
+        r = api.post("/api/auth/google", json={"credential": "citizen-token-long-enough-xx"}, headers=new).json()
+        assert r["restored"] and r["contacts_restored"] == 2
+        assert api.get("/api/profile", headers=new).json()["name"] == "Asha Rao"
+        assert sorted(c["name"] for c in api.get("/api/contacts", headers=new).json()) == ["Mum", "Priya"]
+
+        # Signing out unlinks this phone only; SOS still works without an account
+        assert api.post("/api/auth/signout", headers=new).status_code == 200
+        assert api.post("/api/sos", json={"lat": 1, "lng": 1}, headers=new).status_code == 200
+    finally:
+        for k in ["citizen", "nosub", "citizen-token-long-enough-xx"]:
+            TOKENS.pop(k, None)
