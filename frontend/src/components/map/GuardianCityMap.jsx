@@ -11,7 +11,7 @@ import BuildingIntelligence from "./BuildingIntelligence";
 import GuardianHUD from "./GuardianHUD";
 import { ChevronLeft, ShieldCheck, Layers, Navigation2, LocateFixed, Box } from "lucide-react";
 
-const STYLE_URL = process.env.REACT_APP_MAP_STYLE_URL || "https://tiles.openfreemap.org/styles/liberty";
+import { MAP_STYLE_URL as STYLE_URL, applyNightTheme } from "../../lib/mapTheme";
 const CITY_VIEW = { zoom: 15.6, pitch: 58, bearing: -20 };
 const GUARDIAN_VIEW = { zoom: 17.2, pitch: 65, bearing: 30 };
 
@@ -119,6 +119,7 @@ const GuardianCityMap = ({ onBack }) => {
       return undefined;
     }
     mapRef.current = map;
+    applyNightTheme(map);
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true, showZoom: true }), "top-left");
 
     map.on("error", (e) => {
@@ -133,7 +134,7 @@ const GuardianCityMap = ({ onBack }) => {
       if (map.getLayer("building-3d")) {
         map.setPaintProperty("building-3d", "fill-extrusion-color", [
           "interpolate", ["linear"], ["coalesce", ["get", "render_height"], 0],
-          0, "#E2E8F0", 30, "#CBD5E1", 80, "#94A3B8",
+          0, "#1B2A57", 30, "#24386F", 80, "#2E4A8C",
         ]);
         map.setPaintProperty("building-3d", "fill-extrusion-opacity", 0.92);
       }

@@ -598,6 +598,7 @@ class SosCreate(BaseModel):
     landmark: Optional[str] = None
     evidence_id: Optional[str] = None
     reason: Optional[str] = None  # sos | crash | missed_checkin
+    source: Optional[str] = None  # app | notification | orb | widget (where the SOS was pressed)
 
 
 class SosRecipient(BaseModel):
@@ -935,6 +936,7 @@ async def create_sos(payload: SosCreate, request: Request):
         "id": sos_id, "device_id": did, "lat": payload.lat, "lng": payload.lng, "accuracy": payload.accuracy,
         "maps_link": maps_link, "message": message, "battery": payload.battery, "network": payload.network,
         "landmark": landmark, "evidence_id": payload.evidence_id, "reason": payload.reason,
+        "source": payload.source if payload.source in SOS_SOURCES else "app",
         "nearest_police": nearest_police, "shared_at": now, "delivery": "pending", "recipients": [],
         # Live location sharing
         "track_token": track_token, "live": True, "first_name": (name.split() or ["Someone"])[0],
@@ -991,6 +993,7 @@ async def create_sos(payload: SosCreate, request: Request):
 # private link (/t/<token>) that shows it. Sharing stops when the user cancels SOS, or after
 # TRACK_MAX_HOURS. After that the link shows no location at all.
 TRACK_MAX_HOURS = 24
+SOS_SOURCES = {"app", "notification", "orb", "widget"}
 PRIORITY_BY_REASON = {"sos": "P1", "crash": "P1", "missed_checkin": "P2"}
 TRAIL_POINTS = 120
 
@@ -1589,6 +1592,7 @@ async def _incident_detail(ev: dict) -> dict:
         "battery": ev.get("battery"),
         "network": ev.get("network"),
         "nearest_police": ev.get("nearest_police"),
+        "source": ev.get("source") or "app",
         "last_location": ({**last, "at": _iso(last.get("at"))} if last else None),
         "trail": [{"lat": pt["lat"], "lng": pt["lng"]} for pt in (ev.get("trail") or []) if pt][-120:],
         "start_location": ({"lat": ev["lat"], "lng": ev["lng"]} if ev.get("lat") is not None else None),
@@ -1766,11 +1770,65 @@ async def admin_audit_log(request: Request, action: Optional[str] = None, limit:
     await require_admin(request, "team")  # super admins only
     q: Dict[str, Any] = {}
     if action == "data_access":
-        q["action"] = "view_incident"
+        q["action"] = {"$in": ["view_incident", "export"]}
     elif action:
         q["action"] = action
     rows = await db.admin_audit.find(q, {"_id": 0}).sort("at", -1).to_list(limit)
     return {"entries": [{**r, "at": _iso(r.get("at"))} for r in rows]}
+
+
+class ExportLog(BaseModel):
+    what: str = Field(..., max_length=60)
+    rows: int = Field(0, ge=0, le=100000)
+
+
+@api_router.post("/admin/export-log")
+async def admin_export_log(payload: ExportLog, request: Request):
+    """The console calls this before every spreadsheet download, so exports of personal data are on record."""
+    section = "incidents" if payload.what.startswith("incidents") else "team" if payload.what.startswith("audit") else None
+    me = await require_admin(request, section) if section else await require_admin(request)
+    await _audit(me["email"], "export", payload.what, {"rows": payload.rows})
+    return {"ok": True}
+
+
+# ---------- Shift handover ----------
+class HandoverIn(BaseModel):
+    text: str = Field(..., min_length=3, max_length=4000)
+
+
+async def _open_snapshot() -> dict:
+    evs = await _recent_incidents()
+    names = await _names_for(e.get("device_id") for e in evs)
+    incs = [_inc_summary(e, names) for e in evs]
+    open_ = [i for i in incs if i["open"]]
+    open_.sort(key=lambda i: (PRIORITIES.index(i["priority"]) if i["priority"] in PRIORITIES else 9, -(i["age_s"] or 0)))
+    return {
+        "open": len(open_),
+        "unacknowledged": sum(1 for i in open_ if i["status"] == "new"),
+        "escalated": sum(1 for i in open_ if i["status"] == "escalated"),
+        "cases": [{"id": i["id"], "ref": i["ref"], "priority": i["priority"], "status": i["status"],
+                   "name": i["name"], "assigned_to": i["assigned_to"]} for i in open_[:50]],
+    }
+
+
+@api_router.get("/admin/handover")
+async def admin_handover_list(request: Request):
+    await require_admin(request, "incidents")
+    rows = await db.admin_handover.find({}, {"_id": 0}).sort("at", -1).to_list(30)
+    return {"current": await _open_snapshot(),
+            "handovers": [{**r, "at": _iso(r.get("at"))} for r in rows]}
+
+
+@api_router.post("/admin/handover")
+async def admin_handover_add(payload: HandoverIn, request: Request):
+    me = await require_admin(request, "incidents")
+    snap = await _open_snapshot()
+    doc = {"id": str(uuid.uuid4()), "at": datetime.now(timezone.utc), "by": me["email"], "text": payload.text.strip(),
+           "open": snap["open"], "unacknowledged": snap["unacknowledged"], "escalated": snap["escalated"],
+           "cases": [{"ref": c["ref"], "priority": c["priority"], "status": c["status"]} for c in snap["cases"]]}
+    await db.admin_handover.insert_one(dict(doc))
+    await _audit(me["email"], "handover", doc["id"][:8].upper(), {"open": snap["open"]})
+    return {**doc, "at": _iso(doc["at"])}
 
 
 @api_router.get("/admin/system")
@@ -1873,6 +1931,7 @@ async def ensure_indexes():
         await db.sos_events.create_index("track_token", sparse=True)
         await db.sos_events.create_index([("shared_at", -1)])
         await db.admin_audit.create_index([("at", -1)])
+        await db.admin_handover.create_index([("at", -1)])
     except Exception as e:
         logger.warning(f"Index setup skipped: {e}")
 

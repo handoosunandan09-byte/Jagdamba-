@@ -2,6 +2,7 @@ import React from "react";
 import { quickActions, emergencyContacts } from "../config";
 import { useUser } from "../context/UserContext";
 import VoiceSosCard from "./VoiceSosCard";
+import ProtectionCard from "./ProtectionCard";
 import { Phone, Navigation, Radar, ChevronRight, Box, MapPin } from "lucide-react";
 
 // Ring geometry for the help button: 108 ticks (a mala's count) and 8 lotus petals
@@ -84,6 +85,8 @@ const HomeScreen = ({ onNavigate }) => {
 
       {/* Hands-free SOS */}
       <VoiceSosCard />
+      {/* SOS when the app is closed (Android app only) */}
+      <ProtectionCard />
 
       <div className="mt-5 flex flex-col gap-2.5">
         <Row icon={Radar} title="Guardian Mode" subtitle="Detects a crash or hard fall and alerts your circle" onClick={() => onNavigate("guardian")} accent />

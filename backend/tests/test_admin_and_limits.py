@@ -362,3 +362,28 @@ def test_incident_workflow_permissions_and_audit(api):
     # Users-only admins see no incident numbers on the overview
     api.put("/api/admin/team", json={"email": "helper@example.com", "sections": ["users"]}, headers=auth("good"))
     assert "incidents" not in api.get("/api/admin/overview", headers=auth("helper")).json()
+
+
+def test_sos_source_exports_logged_and_shift_handover(api):
+    phone = {"X-Device-Id": "dev-src"}
+    api.put("/api/profile", json={"name": "Kavya"}, headers=phone)
+    w = api.post("/api/sos", json={"lat": 19.07, "lng": 72.87, "source": "widget"}, headers=phone).json()
+    odd = api.post("/api/sos", json={"lat": 19.08, "lng": 72.88, "source": "<script>"}, headers=phone).json()
+    assert api.get(f"/api/admin/incidents/{w['id']}", headers=auth("good")).json()["source"] == "widget"
+    assert api.get(f"/api/admin/incidents/{odd['id']}", headers=auth("good")).json()["source"] == "app"  # unknown values ignored
+
+    # Spreadsheet downloads are recorded and show under Data Access
+    api.put("/api/admin/team", json={"email": "helper@example.com", "sections": ["users"]}, headers=auth("good"))
+    assert api.post("/api/admin/export-log", json={"what": "incidents:open", "rows": 2}, headers=auth("helper")).status_code == 403
+    assert api.post("/api/admin/export-log", json={"what": "incidents:open", "rows": 2}, headers=auth("good")).status_code == 200
+    access = api.get("/api/admin/audit?action=data_access", headers=auth("good")).json()["entries"]
+    assert any(e["action"] == "export" and e["detail"]["rows"] == 2 for e in access)
+
+    # Shift handover: incidents access only, saved with a snapshot of open cases
+    assert api.get("/api/admin/handover", headers=auth("helper")).status_code == 403
+    assert api.post("/api/admin/handover", json={"text": "x"}, headers=auth("good")).status_code == 422
+    h = api.post("/api/admin/handover", json={"text": "Kavya: called twice, family informed. Follow up at 9."}, headers=auth("good")).json()
+    assert h["open"] == 2 and h["unacknowledged"] == 2 and len(h["cases"]) == 2
+    lst = api.get("/api/admin/handover", headers=auth("good")).json()
+    assert lst["current"]["open"] == 2 and lst["handovers"][0]["text"].startswith("Kavya")
+    assert any(e["action"] == "handover" for e in api.get("/api/admin/audit", headers=auth("good")).json()["entries"])

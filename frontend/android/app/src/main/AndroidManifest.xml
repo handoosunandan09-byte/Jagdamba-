@@ -22,6 +22,17 @@
             </intent-filter>
         </activity>
 
+        <!-- Protection when the app is closed: SOS notification, live location, floating orb -->
+        <service android:name=".GuardService" android:exported="false" android:foregroundServiceType="location" />
+
+        <!-- Home-screen SOS widget -->
+        <receiver android:name=".SosWidget" android:exported="false" android:label="Jagdamba SOS">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_sos_info" />
+        </receiver>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -31,7 +42,7 @@
         </provider>
     </application>
 
-    <!-- Permissions (only what the app uses today; background ones come in Phase 3) -->
+    <!-- Permissions (only what the app uses today; see below for protection when the app is closed) -->
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -44,6 +55,13 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- SOS countdown vibration -->
     <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- Protection when the app is closed (switched on by the user) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Optional floating Jagdamba orb over other apps -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <!-- Let phones without these parts still install the app -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
